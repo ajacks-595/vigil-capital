@@ -24,8 +24,9 @@ made for one UK investor running it on a home server.
 - **The Trading 212 sync is new.** It has been checked against real Invest and Stocks ISA
   accounts, but only one person's. It can't import share splits, spin-offs or mergers:
   after a sync, Vigil lists any share count that differs from Trading 212's.
-- **The AI review is experimental.** It follows each service's published documentation and
-  is tested against stand-ins, but hasn't been used with the real services yet.
+- **The AI review is experimental.** Proton Lumo has been used for real, but Claude, Gemini
+  and Ollama have only been tested against stand-ins built from their documentation. Any of
+  them can get a figure wrong, so check before you act on an answer.
 - Both are off until you add a key.
 
 > Architecture, data model, and API contract live in **[CLAUDE.md](CLAUDE.md)**.

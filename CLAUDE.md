@@ -719,8 +719,12 @@ Adding a service: a module with the parts listed in `ai_providers/base.py`, one 
 - **Gemini's website and Antigravity** (checked 2026-12-29): there is no official way to
   use the first from here, and Google forbids using Antigravity's sign-in in other
   software or its tool as a general AI backend.
-- None of the four has been called for real yet: the tests use stand-ins that speak the
-  published formats. The README calls them experimental; change that once they have been.
+- A search can come in the middle of an answer. What follows it is a new paragraph, in the
+  stream (`_spaced`) and in the finished text (each `read`, or as stored for Lumo).
+- The snapshot gives the average cost and the price both in pounds a share: with only the
+  price in dollars beside it, Lumo wrote pounds as dollars.
+- Lumo first answered for real on 2026-12-30. Claude, Gemini and Ollama have only been tested
+  against stand-ins that speak the published formats. The README says so; keep it true.
   (Trading 212 was first synced with real Invest and ISA accounts on 2026-12-30.)
 
 ---

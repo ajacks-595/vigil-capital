@@ -63,6 +63,7 @@ def converse(chat: dict, messages: list[dict]):
     if chat["web"]:
         body["tools"] = [{"name": "web_search"}]
     text, stop, usage = [], None, {}
+    paused = False
     pages: list[dict] = []
     for event in _events(body):
         if event is None:
@@ -71,6 +72,7 @@ def converse(chat: dict, messages: list[dict]):
         if event.get("error"):
             raise http.Refused(200, event)
         if event.get("object") == "chat.tool_call":
+            paused = bool(text)
             yield {"type": "status", "text": "Searching the web"}
         elif event.get("object") == "chat.tool_result":
             _add_pages(pages, event.get("tool_result") or {})
@@ -78,6 +80,9 @@ def converse(chat: dict, messages: list[dict]):
         for choice in (event.get("choices") or [])[:1]:
             delta = choice.get("delta") or {}
             if delta.get("content") and (delta.get("target") or event.get("target") or "message") == "message":
+                if paused:  # what follows a search is a new paragraph
+                    text.append("\n\n")
+                    paused = False
                 text.append(delta["content"])
                 yield {"type": "text", "text": delta["content"]}
             stop = choice.get("finish_reason") or stop

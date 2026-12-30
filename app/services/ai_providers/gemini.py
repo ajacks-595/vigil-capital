@@ -120,10 +120,15 @@ def _sign(step: dict, delta: dict) -> None:
 
 
 def read(content: list[dict], sources: list[dict]) -> str:
-    return "".join(
-        _with_markers(part, sources)
-        for step in content if step.get("type") == "model_output"
-        for part in step.get("content") or [] if part.get("type") == "text")
+    paragraphs = [""]
+    for step in content:
+        if step.get("type") != "model_output":  # what follows a search is a new paragraph
+            paragraphs.append("")
+            continue
+        for part in step.get("content") or []:
+            if part.get("type") == "text":
+                paragraphs[-1] += _with_markers(part, sources)
+    return "\n\n".join(filter(None, paragraphs))
 
 
 def _with_markers(part: dict, sources: list[dict]) -> str:

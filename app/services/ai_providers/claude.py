@@ -106,10 +106,14 @@ def _usage(message) -> dict:
 def read(content: list[dict], sources: list[dict]) -> str:
     """A sentence with a web source is followed by a marker, [^1], that points into
     `sources` (filled in as they are met)."""
-    parts = []
+    parts, paused = [], False
     for block in content:
         if block.get("type") != "text":
+            paused = paused or (bool(parts) and block.get("type") == "server_tool_use")
             continue
+        if paused and block.get("text"):  # what follows a search is a new paragraph
+            parts.append("\n\n")
+            paused = False
         parts.append(block.get("text") or "")
         for c in block.get("citations") or []:
             if not c.get("url"):

@@ -232,6 +232,23 @@ def test_lumo_answers_with_its_search_pages(live, google):
     assert roles[2][1] == "Up 2%." and roles[3][1] == "Sure?"
 
 
+def streamed(events):
+    return "".join(e["text"] for e in events if e["type"] == "text")
+
+
+def test_what_follows_a_search_is_a_new_paragraph(live, google):
+    """Lumo's first real answer said "…giving my view.# Review": the heading was lost."""
+    call = {"object": "chat.tool_call", "tool_call": {"id": "c", "name": "web_search", "arguments": "{}"}}
+    google.replies = [sse(call, delta("Let me "), delta("look."), call, call, delta("# Rev"), delta("iew"),
+                          delta(stop="stop"))]
+    events = ask(live, model="lumo:lumo-lite")
+    assert streamed(events) == events[-1]["message"]["text"] == "Let me look.\n\n# Review"
+    search = step(1, {"type": "google_search_call", "id": "s1", "arguments": {}})
+    google.replies = [gemini_reply(words(0, "Let me ", "look."), search, words(2, "# Review"))]
+    events = ask(live, model="gemini:gemini-helium")
+    assert streamed(events) == events[-1]["message"]["text"] == "Let me look.\n\n# Review"
+
+
 def test_lumo_is_asked_again_without_the_optional_settings(live, google):
     google.replies = [(400, {"error": {"message": "reasoning_effort not supported"}}),
                       sse(delta("Fine."), delta(stop="stop"))]

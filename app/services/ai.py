@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from datetime import datetime, timedelta, timezone
 from types import ModuleType
 
@@ -29,7 +29,7 @@ from ..db import utcnow_iso
 from . import accounts, ai_providers, dashboard
 from . import news as news_service
 from . import prices as price_service
-from .ai_providers.base import AIError
+from .ai_providers.base import AIError, Reply
 from .parallel import map_in_app_context
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,9 @@ missing, say so.
 - Dividend income and yields in it are already after US withholding tax (15% in an ISA or \
 Invest account, normally none in a SIPP).
 - Work a calculation out step by step before you state its result.
-- Amounts are in pounds unless marked. Prices in GBp are pence.
+- Amounts are in pounds unless marked. "price", targets and stops are in the holding's \
+quote_currency (GBp is pence). Compare avg_cost_gbp_per_share with price_gbp_per_share, \
+never with "price", and write both with a pound sign.
 
 Judgement
 - Say what you think and why, most important point first. The owner wants a view, \
@@ -135,6 +137,9 @@ def snapshot() -> dict:
         "accounts": [_without_blanks(a) for a in accounts.overview(portfolio)],
         "holdings": [_without_blanks({
             **{k: h.get(k) for k in _HOLDING_FIELDS}, "price": h.get("current_price_usd"),
+            # Beside the average cost, so that pounds are compared with pounds.
+            "price_gbp_per_share": round(h["current_value_gbp"] / h["shares"], 4)
+                                   if h.get("current_value_gbp") is not None else None,
             "price_is_old": h.get("price_stale") or None, "owner_notes": notes.get(h["id"])})
             for h in held],
         "prices_weekly_last_year": {t: _weekly(p, "close") for t, p in histories.items() if p},
@@ -261,7 +266,7 @@ def _answer(chat: dict, chat_id: int | None, history: list[dict], question: str)
         yield {"type": "status", "text": "Thinking"}
         answers: list[dict] = []
         for _ in range(_MAX_RESUMES + 1):
-            reply = yield from provider.converse(chat, messages)
+            reply = yield from _spaced(provider.converse(chat, messages))
             if reply.stop == "refused":
                 yield {"type": "error", "error": "The model declined to answer that. Try asking it differently."}
                 return
@@ -286,6 +291,27 @@ def _answer(chat: dict, chat_id: int | None, history: list[dict], question: str)
     finally:
         if chat_id is not None:
             repo.release_ai_chat(chat_id)
+
+
+def _spaced(events: Generator[dict, None, Reply]) -> Generator[dict, None, Reply]:
+    """The same events, with what is said after a search starting a new paragraph, as
+    `read` shows it in the finished answer."""
+    said = paused = False
+    try:
+        while True:
+            try:
+                event = next(events)
+            except StopIteration as end:
+                return end.value
+            if event["type"] == "status":
+                paused = said
+            elif event["type"] == "text":
+                if paused:
+                    event = {**event, "text": "\n\n" + event["text"]}
+                said, paused = True, False
+            yield event
+    finally:
+        events.close()
 
 
 def _log(provider: ModuleType, exc: Exception) -> None:

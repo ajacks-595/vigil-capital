@@ -145,6 +145,26 @@ def test_an_answer_streams_is_kept_and_costs_are_shown(chatty, claude):
     assert [c["id"] for c in ok(chatty.get("/api/ai"))["chats"]] == [done["chat"]["id"]]
 
 
+def test_what_follows_a_search_is_a_new_paragraph(chatty, claude):
+    claude.replies = [([*SEARCH, text("Let me look."), *SEARCH, text("# Review"), text(" of AAA")], "end_turn")]
+    events = ask(chatty)
+    shown = "Let me look.\n\n# Review of AAA"  # not between two pieces of one sentence
+    assert "".join(e["text"] for e in events if e["type"] == "text") == shown
+    assert events[-1]["message"]["text"] == shown
+
+
+def test_the_price_can_be_compared_with_the_cost(chatty, claude):
+    """Both in pounds a share. Lumo was given only the dollar price beside the average
+    cost in pounds, and wrote the pounds as dollars."""
+    ask(chatty)
+    figures = json.loads(claude.requests[0]["body"]["messages"][0]["content"][0]["text"].split("\n")[1])
+    h = figures["holdings"][0]
+    assert h["quote_currency"] == "USD" and h["price"] != h["price_gbp_per_share"]
+    assert h["price_gbp_per_share"] == pytest.approx(h["current_value_gbp"] / h["shares"])
+    assert h["price_gbp_per_share"] - h["avg_cost_gbp_per_share"] == pytest.approx(
+        h["price_gain_gbp"] / h["shares"], abs=0.001)
+
+
 def test_what_is_sent(chatty, claude, yahoo):
     yahoo.meta["AAA"] = {"annual_dividend_usd": 4.0}
     ok(chatty.post("/api/refresh", json={}))
