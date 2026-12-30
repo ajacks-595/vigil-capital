@@ -16,5 +16,5 @@ anthropic>=2.25,<3
 
 # yfinance pulls pandas/numpy/lxml/beautifulsoup4/curl_cffi transitively.
 # Pin the heavy scientific stack on both ends for reproducible builds.
-pandas>=2.1,<4
+pandas>=3.1.2,<4
 numpy>=1.26,<3
