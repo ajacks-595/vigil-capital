@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Sign in · Vigil Capital{% endblock %}
+{% block body %}
+<main class="login-wrap">
+  <form class="login-card" method="post" action="{{ url_for('auth.login') }}">
+    <div class="brand">
+      <svg class="brand-mark" aria-hidden="true"><use href="#i-mark"></use></svg>
+      <h1>Vigil Capital</h1>
+    </div>
+    <input type="hidden" name="next" value="{{ next }}">
+    <div class="field">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+    </div>
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    <div class="actions"><button type="submit" class="btn btn-primary">Sign in</button></div>
+  </form>
+</main>
+{% endblock %}

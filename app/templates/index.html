@@ -1,0 +1,551 @@
+{% extends "base.html" %}
+{% block title %}Vigil Capital — Portfolio & Dividends{% endblock %}
+{% block body %}
+{% from "_icons.html" import icon %}
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <div class="brand">
+    <svg class="brand-mark" aria-hidden="true"><use href="#i-mark"></use></svg>
+    <h1>Vigil Capital</h1>
+  </div>
+  <nav class="tab-bar" role="tablist" aria-label="Portfolio books">
+    <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="tab-swing"
+            data-action="switch-tab" data-tab="swing" id="tab-btn-swing">
+      {{ icon("swing") }}<span>Swing</span> <span class="tab-count" id="tab-count-swing"></span>
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-dividend"
+            data-action="switch-tab" data-tab="dividend" id="tab-btn-dividend">
+      {{ icon("dividend") }}<span>Dividends</span> <span class="tab-count" id="tab-count-dividend"></span>
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-income"
+            data-action="switch-tab" data-tab="income" id="tab-btn-income">
+      {{ icon("income") }}<span>Money made</span> <span class="tab-count" id="tab-count-income"></span>
+    </button>
+    <button class="tab-btn" role="tab" aria-selected="false" aria-controls="tab-ask"
+            data-action="switch-tab" data-tab="ask" id="tab-btn-ask">
+      {{ icon("ask") }}<span>Ask</span>
+    </button>
+  </nav>
+  <div class="topbar-actions">
+    <button class="btn btn-primary" data-action="add-holding" title="Add holding">{{ icon("plus") }}<span class="lbl">Add holding</span></button>
+    <button class="btn" data-action="refresh" id="refresh-btn" title="Fetch the latest prices">{{ icon("refresh") }}<span class="lbl">Refresh</span></button>
+    <button class="btn" data-action="sync-t212" title="Sync Trading 212" id="sync-t212-btn"{% if not t212_configured %} hidden{% endif %}>{{ icon("sync") }}<span class="lbl">Sync T212</span></button>
+    <div class="menu">
+      <button class="btn btn-ghost" data-action="toggle-export" title="Export as CSV" aria-haspopup="true" aria-expanded="false">{{ icon("download") }}<span class="lbl">Export</span></button>
+      <div class="menu-list" id="export-menu" hidden>
+        <a href="/api/export/holdings.csv">Holdings CSV</a>
+        <a href="/api/export/dividends.csv">Dividends CSV</a>
+        <a href="/api/export/sales.csv">Sales CSV</a>
+      </div>
+    </div>
+    <button class="btn btn-ghost" data-action="appearance" title="Layout and theme">{{ icon("appearance") }}<span class="lbl">Appearance</span></button>
+    <button class="btn btn-ghost" data-action="settings" title="Settings">{{ icon("settings") }}<span class="lbl">Settings</span></button>
+    {% if can_sign_out %}
+    <form method="post" action="{{ url_for('auth.logout') }}" class="inline-form">
+      <button type="submit" class="btn btn-ghost" title="Sign out">{{ icon("signout") }}<span class="lbl">Sign out</span></button>
+    </form>
+    {% endif %}
+  </div>
+  <p id="status-line" class="status-line">Loading…</p>
+</header>
+
+<main class="container" id="main">
+  <div id="alert-banner" class="banner" hidden></div>
+
+  <!-- =================================================================== -->
+  <!-- Tab 1: Short-Term / Swing (default landing view)                    -->
+  <!-- =================================================================== -->
+  <div id="tab-swing" role="tabpanel" aria-labelledby="tab-btn-swing">
+    <section class="hero hero-split" aria-label="Swing book">
+      <div class="hero-head" id="swing-hero">
+        <p class="hero-label">&nbsp;</p><p class="hero-value">—</p><p class="hero-deltas">&nbsp;</p>
+      </div>
+      <div class="hero-plot">
+        <div class="hero-bar"><h2>Open profit and loss by position</h2></div>
+        <div class="pnl-rows" id="swing-pnl"></div>
+      </div>
+    </section>
+
+    <section class="cards" id="swing-summary-cards" aria-label="Swing summary">
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+    </section>
+
+    <section class="panel panel-spaced">
+      <div class="panel-head">
+        <h2>Swing positions</h2>
+        <span class="muted" id="swing-holdings-count"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table holdings" id="swing-holdings-table" role="table">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th role="columnheader">Ticker</th>
+              <th role="columnheader" class="num">Shares</th>
+              <th role="columnheader" class="num">Average cost</th>
+              <th role="columnheader" class="num">Price</th>
+              <th role="columnheader" class="num">Value</th>
+              <th role="columnheader" class="num">Open profit</th>
+              <th role="columnheader" class="num">Held</th>
+              <th role="columnheader">Stop to target</th>
+              <th role="columnheader"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup" id="swing-holdings-body">
+            <tr><td colspan="9" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="tab-link-bar">
+      <button class="btn btn-ghost" data-action="switch-tab" data-tab="income">
+        All gains and dividend income {{ icon("arrow") }}
+      </button>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- Tab 2: Dividends (preserved income & long-term book view)           -->
+  <!-- =================================================================== -->
+  <div id="tab-dividend" role="tabpanel" aria-labelledby="tab-btn-dividend" hidden>
+    <section class="hero" aria-label="Dividend book">
+      <div class="hero-head" id="dividend-hero">
+        <p class="hero-label">&nbsp;</p><p class="hero-value">—</p><p class="hero-deltas">&nbsp;</p>
+      </div>
+      <div class="hero-plot">
+        <div class="hero-bar">
+          <h2 id="history-title" class="is-plain">Portfolio value</h2>
+          <ul class="chart-key" id="history-key" hidden></ul>
+          <div class="seg" role="group" aria-label="What the chart shows">
+            <button class="active" aria-pressed="true" data-action="set-history-view" data-view="value">Value</button>
+            <button aria-pressed="false" data-action="set-history-view" data-view="compare" id="history-compare">Against {{ benchmark_ticker }}</button>
+          </div>
+          <div class="seg" role="group" aria-label="Chart range">
+            <button aria-pressed="false" data-action="set-range" data-range="30">30d</button>
+            <button aria-pressed="false" data-action="set-range" data-range="90">90d</button>
+            <button class="active" aria-pressed="true" data-action="set-range" data-range="365">1y</button>
+            <button aria-pressed="false" data-action="set-range" data-range="0">All</button>
+          </div>
+        </div>
+        <div class="chart"><svg id="history-chart" class="chart-svg"></svg></div>
+      </div>
+    </section>
+
+    <section class="cards" id="summary-cards" aria-label="Portfolio summary">
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+    </section>
+
+    <section class="panel panel-spaced panel-todo" id="unconfirmed-panel" hidden>
+      <div class="panel-head">
+        <h2>Dividends to confirm</h2>
+        <span class="muted" id="unconfirmed-summary"></span>
+      </div>
+      <p class="panel-note muted">These should have been paid. Check the amount against your broker and record it.</p>
+      <ul class="calendar calendar-wide" id="unconfirmed-list"></ul>
+    </section>
+
+    <section class="panel panel-spaced panel-todo" id="before-tax-panel" hidden>
+      <div class="panel-head">
+        <h2>US tax to check</h2>
+        <span class="muted" id="before-tax-summary"></span>
+      </div>
+      <p class="panel-note muted">These payments look like the amount before US tax, which Vigil used to suggest. Trading 212 pays you the amount after it.</p>
+      <ul class="calendar calendar-wide" id="before-tax-list"></ul>
+    </section>
+
+    <div class="grid">
+      <!-- Holdings detail -->
+      <section class="panel panel-wide">
+        <div class="panel-head">
+          <h2>Holdings</h2>
+          <span class="muted" id="holdings-count"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table holdings" id="holdings-table" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">Ticker</th>
+                <th role="columnheader" class="num">Shares</th>
+                <th role="columnheader" class="num">Average cost</th>
+                <th role="columnheader" class="num">Price</th>
+                <th role="columnheader" class="num">30 days</th>
+                <th role="columnheader" class="num" title="With its share of the book">Value</th>
+                <th role="columnheader" class="num">Price gain</th>
+                <th role="columnheader" class="num">Total return</th>
+                <th role="columnheader" class="num" title="On what you paid, then on today's value">Yield</th>
+                <th role="columnheader"><span class="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody role="rowgroup" id="holdings-body">
+              <tr><td colspan="10" class="empty">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Sidebar -->
+      <div class="sidebar">
+        <section class="panel area-alloc">
+          <div class="panel-head"><h2>Allocation</h2></div>
+          <div class="alloc-wrap">
+            <svg id="alloc-chart" viewBox="0 0 120 120" role="img" aria-label="Allocation donut chart"></svg>
+            <ul class="alloc-legend" id="alloc-legend"></ul>
+          </div>
+        </section>
+
+        <section class="panel area-sectors">
+          <div class="panel-head"><h2>Sectors</h2></div>
+          <ul class="sector-list" id="sector-list"><li class="empty">—</li></ul>
+          <p id="concentration-note" class="concentration-note" hidden></p>
+        </section>
+
+        <section class="panel area-bench">
+          <div class="panel-head"><h2>Yield against benchmarks</h2></div>
+          <ul class="benchmarks" id="benchmarks-list"></ul>
+        </section>
+
+        <section class="panel area-calendar">
+          <div class="panel-head">
+            <h2>Upcoming dividends</h2>
+            <span class="muted" id="calendar-window"></span>
+          </div>
+          <ul class="calendar calendar-wide" id="calendar-list">
+            <li class="empty">Loading…</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+
+    <!-- UK tax year -->
+    <section class="panel panel-spaced area-tax" id="tax-panel" hidden>
+      <div class="panel-head"><h2>UK tax year</h2><span class="muted">6 April to 5 April. Estimates for taxable (GIA) holdings; ISAs are tax-free.</span></div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="UK tax years">
+        <table class="data-table">
+          <thead><tr>
+            <th>Tax year</th>
+            <th class="num" title="Before US tax, which is how HMRC counts it">Dividend income</th>
+            <th class="num" title="Already taken in the US, and set against UK tax on the same dividends">US tax paid</th>
+            <th class="num">Div. allowance</th>
+            <th class="num">Taxable div.</th>
+            <th class="num">Interest</th>
+            <th class="num">Realised gain</th>
+            <th class="num">CGT allowance</th>
+            <th class="num">Taxable gain</th>
+          </tr></thead>
+          <tbody id="tax-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- News -->
+    <section class="panel panel-spaced area-news">
+      <div class="panel-head">
+        <h2>News</h2>
+        <span class="muted" id="news-status"></span>
+      </div>
+      <ul class="news" id="news-list"><li class="empty">Loading…</li></ul>
+      <button class="btn btn-ghost news-more" id="news-more" data-action="more-news" hidden></button>
+    </section>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- Tab 3: Money Made (All realised sales gains + dividend income)      -->
+  <!-- =================================================================== -->
+  <div id="tab-income" role="tabpanel" aria-labelledby="tab-btn-income" hidden>
+    <div class="income-toolbar" id="income-controls">
+      <div class="seg" role="group" aria-label="Book">
+          <button class="active" aria-pressed="true" data-action="set-realised-book" data-book="all">All books</button>
+          <button aria-pressed="false" data-action="set-realised-book" data-book="swing">Swing</button>
+          <button aria-pressed="false" data-action="set-realised-book" data-book="dividend">Dividends</button>
+      </div>
+      <div class="seg" role="group" aria-label="Period">
+          <button aria-pressed="false" data-action="set-realised-timeframe" data-tf="month">This month</button>
+          <button aria-pressed="false" data-action="set-realised-timeframe" data-tf="30d">30d</button>
+          <button aria-pressed="false" data-action="set-realised-timeframe" data-tf="90d">90d</button>
+          <button aria-pressed="false" data-action="set-realised-timeframe" data-tf="ytd">This year</button>
+          <button aria-pressed="false" data-action="set-realised-timeframe" data-tf="tax_year">Tax year</button>
+          <button aria-pressed="false" data-action="set-realised-timeframe" data-tf="1y">12m</button>
+          <button class="active" aria-pressed="true" data-action="set-realised-timeframe" data-tf="all">All</button>
+      </div>
+    </div>
+
+    <section class="hero" id="realised-panel" aria-label="Money made">
+      <div class="hero-head" id="income-hero">
+        <p class="hero-label">&nbsp;</p><p class="hero-value">—</p><p class="hero-deltas">&nbsp;</p>
+      </div>
+      <div class="hero-plot">
+        <div class="hero-bar">
+          <h2 class="is-plain">Running total</h2>
+          <ul class="chart-key" id="realised-key"></ul>
+        </div>
+        <div class="chart"><svg id="realised-chart" class="chart-svg"></svg></div>
+      </div>
+    </section>
+
+    <section class="cards" id="income-summary-cards" aria-label="Money made summary">
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+      <div class="card is-empty"><div class="label">&nbsp;</div><div class="value">&nbsp;</div><div class="sub2">&nbsp;</div></div>
+    </section>
+
+    <section class="panel panel-spaced" id="accounts-panel" hidden>
+      <div class="panel-head panel-head-wrap">
+        <h2>Accounts and cash</h2>
+        <button class="btn btn-sm" data-action="add-account">{{ icon("plus") }}<span>Add cash account</span></button>
+      </div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Accounts and cash">
+        <table class="data-table" id="accounts-table">
+          <thead><tr>
+            <th>Account</th>
+            <th class="num">Shares</th>
+            <th class="num">Cash</th>
+            <th class="num">Interest rate</th>
+            <th class="num">Interest, 12 months</th>
+            <th class="num">All time</th>
+            <th class="num">Total</th>
+            <th><span class="sr-only">Actions</span></th>
+          </tr></thead>
+          <tbody id="accounts-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel panel-spaced" id="income-periods-panel">
+      <div class="panel-head panel-head-wrap">
+        <h2>Profit by period</h2>
+        <span class="muted">Choose a period to filter the whole page</span>
+      </div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Profit by period">
+        <table class="data-table" id="income-periods-table">
+          <thead>
+            <tr>
+              <th>Period</th>
+              <th class="num">Closed trades</th>
+              <th class="num">Won, lost</th>
+              <th class="num">From selling (£)</th>
+              <th class="num">Dividends (£)</th>
+              <th class="num">Interest (£)</th>
+              <th class="num">Total made (£)</th>
+            </tr>
+          </thead>
+          <tbody id="income-periods-body">
+            <tr><td colspan="7" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel panel-spaced" id="income-breakdown-panel">
+      <div class="panel-head panel-head-wrap">
+        <h2>By month or year</h2>
+        <div class="seg" role="group" aria-label="Breakdown by">
+          <button class="active" aria-pressed="true" data-action="set-breakdown-granularity" data-gran="month">Monthly</button>
+          <button aria-pressed="false" data-action="set-breakdown-granularity" data-gran="year">Yearly</button>
+        </div>
+      </div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Money made by month or year">
+        <table class="data-table" id="income-breakdown-table">
+          <thead>
+            <tr>
+              <th id="income-breakdown-col">Month</th>
+              <th class="num">Closed trades</th>
+              <th class="num">Won, lost</th>
+              <th class="num">From selling (£)</th>
+              <th class="num">Dividends (£)</th>
+              <th class="num">Interest (£)</th>
+              <th class="num">Total made (£)</th>
+            </tr>
+          </thead>
+          <tbody id="income-breakdown-body">
+            <tr><td colspan="7" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel panel-spaced" id="income-by-ticker-panel">
+      <div class="panel-head panel-head-wrap">
+        <h2>Money made by ticker</h2>
+        <span class="muted" id="income-by-ticker-summary"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="income-by-ticker-table">
+          <thead>
+            <tr>
+              <th>Ticker</th>
+              <th class="num">Closed trades</th>
+              <th class="num">From sales (£)</th>
+              <th class="num">From dividends (£)</th>
+              <th class="num">Total made (£)</th>
+              <th><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="income-by-ticker-body">
+            <tr><td colspan="6" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel panel-spaced" id="closed-trades-panel">
+      <div class="panel-head panel-head-wrap">
+        <h2>Closed trades</h2>
+        <span class="muted" id="closed-trades-summary"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="closed-trades-table">
+          <thead>
+            <tr>
+              <th>Ticker</th>
+              <th>Opened</th>
+              <th>Closed</th>
+              <th class="num">Held</th>
+              <th class="num">Shares</th>
+              <th class="num">Cost (£)</th>
+              <th class="num">Proceeds (£)</th>
+              <th class="num">Realised P&amp;L</th>
+              <th><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="closed-trades-body">
+            <tr><td colspan="9" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel panel-spaced" id="received-dividends-panel">
+      <div class="panel-head panel-head-wrap">
+        <h2>Received dividends</h2>
+        <span class="muted" id="received-dividends-summary"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="received-dividends-table">
+          <thead>
+            <tr>
+              <th>Ticker</th>
+              <th>Pay date</th>
+              <th>Ex date</th>
+              <th class="num">Shares</th>
+              <th class="num">Received (£)</th>
+              <th>Source / Note</th>
+              <th><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="received-dividends-body">
+            <tr><td colspan="7" class="empty">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- Tab 4: Ask (AI review; reads the portfolio, can't change it)        -->
+  <!-- =================================================================== -->
+  <div id="tab-ask" role="tabpanel" aria-labelledby="tab-btn-ask" hidden>
+    <section class="panel ask-setup" id="ask-setup" hidden>
+      <div class="panel-head"><h2>Set up the AI review</h2></div>
+      <div class="ask-help">
+        <p>Ask an AI to review your holdings, look for trends, or talk through where things may go. It reads your portfolio and can't change it.</p>
+        <p>Add one or more of these to Vigil's settings file on the server, then run <code>docker compose up -d</code>:</p>
+        <dl class="ask-services">
+          <div><dt>Claude <code>ANTHROPIC_API_KEY</code></dt>
+            <dd>A key from <a href="https://platform.claude.com" target="_blank" rel="noopener noreferrer">platform.claude.com</a>, with some credit on the account.</dd></div>
+          <div><dt>Gemini <code>GEMINI_API_KEY</code></dt>
+            <dd>A key from <a href="https://aistudio.google.com" target="_blank" rel="noopener noreferrer">Google AI Studio</a>, with billing on. Google keeps questions that search the web for 30 days.</dd></div>
+          <div><dt>Lumo <code>LUMO_API_KEY</code></dt>
+            <dd>A key from <a href="https://lumo.proton.me" target="_blank" rel="noopener noreferrer">lumo.proton.me</a>, under API. It comes with Lumo Ultra, business plans and Visionary.</dd></div>
+          <div><dt>Ollama <code>OLLAMA_URL</code></dt>
+            <dd>The address of your own Ollama server, such as <code>http://192.168.1.30:11434</code>. With a model it runs itself, nothing leaves your network.</dd></div>
+        </dl>
+        <p class="muted">Your tickers, amounts and notes are sent to the service you choose; names, account numbers and keys are not. Claude, Gemini and Lumo charge for each question.</p>
+      </div>
+    </section>
+    <div class="ask" id="ask-room" hidden>
+      <aside class="panel ask-side" aria-label="Chats">
+        <button type="button" class="btn" id="ask-new">{{ icon("plus") }}<span>New chat</span></button>
+        <ul class="ask-chats" id="ask-chats"></ul>
+        <p class="muted" id="ask-chats-empty">Your chats are kept here.</p>
+      </aside>
+      <section class="panel ask-main" aria-label="Conversation">
+        <h2 class="sr-only">Conversation</h2>
+        <div class="ask-log" id="ask-log"></div>
+        <form class="ask-form" id="ask-form">
+          <label class="sr-only" for="ask-text">Your question</label>
+          <textarea id="ask-text" rows="2" maxlength="4000" placeholder="Ask about your holdings, income or risks"></textarea>
+          <p class="form-error" id="ask-problem" role="status" hidden></p>
+          <div class="ask-row">
+            <label class="ask-model"><span class="sr-only">AI model</span><select id="ask-model"></select></label>
+            <label class="ask-check"><input type="checkbox" id="ask-web" checked> Search the web</label>
+            <span class="muted ask-note" id="ask-note"></span>
+            <button type="submit" class="btn btn-primary" id="ask-send">Ask</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </div>
+
+  <footer class="foot muted">
+    Prices, dividends and news from Yahoo Finance. Figures in pounds.
+  </footer>
+</main>
+
+<!-- ------------------------------------------------------------------ -->
+<!-- Modal scaffold (one reusable shell; content injected by app.js)     -->
+<!-- ------------------------------------------------------------------ -->
+<div class="modal-overlay" id="modal-overlay" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-head">
+      <h3 id="modal-title">…</h3>
+      <button class="icon-btn" data-action="close-modal" aria-label="Close">{{ icon("close") }}</button>
+    </div>
+    <div class="modal-body" id="modal-body"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+
+<!-- The Appearance panel. Rendered here so the list of choices lives in one place,
+     app/appearance.py; each swatch carries data-theme and so shows its own colours. -->
+<template id="appearance-panel">
+  <fieldset class="picks picks-layout">
+    <legend>Layout</legend>
+    {% for key, (name, note) in ui.layouts.items() %}
+    <label class="pick">
+      <input type="radio" name="ui_layout" value="{{ key }}">
+      <span class="pick-face thumb thumb-{{ key }}" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <span class="pick-text"><strong>{{ name }}</strong><small>{{ note }}</small></span>
+    </label>
+    {% endfor %}
+  </fieldset>
+  <fieldset class="picks picks-theme">
+    <legend>Theme</legend>
+    {% for key, (name, note) in ui.themes.items() %}
+    <label class="pick">
+      <input type="radio" name="ui_theme" value="{{ key }}">
+      <span class="pick-face swatches" aria-hidden="true">
+        {% for shown in (["daylight", "midnight"] if key == "auto" else [key]) %}
+        <span class="swatch" data-theme="{{ shown }}"><svg viewBox="0 0 60 24" preserveAspectRatio="none"><polyline points="0,19 10,15 19,17 30,9 40,12 50,5 60,7"/></svg><b></b><b></b><b></b></span>
+        {% endfor %}
+      </span>
+      <span class="pick-text"><strong>{{ name }}</strong><small>{{ note }}</small></span>
+    </label>
+    {% endfor %}
+  </fieldset>
+  <p class="hint">Saved as you choose, on every device you use Vigil on.</p>
+</template>
+{% endblock %}
+
+{% block scripts %}
+<script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,128 @@
+/* Vigil Capital themes: colour only. Shape, spacing and arrangement belong to the
+   layouts (layouts.css), so any theme works with any layout. The one exception is
+   Terminal, which also sets type and corners, in terminal.css.
+
+   A block applies to whatever element carries data-theme: <html> for the page, and
+   each swatch in the Appearance panel, which therefore previews the real colours.
+
+   --h-* are the colours of the hero field (the big figure and its chart). Layouts
+   that give the hero its own field swap them in; see `.hero` in layouts.css.
+   The list of themes is in app/appearance.py. Text colours are kept at 4.5:1 or
+   better on --bg, --surface and --hover, and the hero ones on --h-bg. */
+
+/* ----- Chart hues, in a fixed order that stays distinct for colour-blind readers ----- */
+[data-theme="midnight"], [data-theme="evergreen"], [data-theme="carbon"], [data-theme="dusk"] {
+  color-scheme: dark;
+  --c1: #338ced; --c2: #e76624; --c3: #00a888; --c4: #d28e05;
+  --c5: #e24d8b; --c6: #0aac23; --c7: #9887ef; --c8: #eb6263;
+  --shade: rgba(0, 0, 0, .45);
+}
+[data-theme="daylight"], [data-theme="broadsheet"] {
+  color-scheme: light;
+  --c1: #257de0; --c2: #f47230; --c3: #00b894; --c4: #f2a600;
+  --c5: #ee7fac; --c6: #008a17; --c7: #6a4ce2; --c8: #ec4647;
+  --shade: rgba(40, 25, 20, .16);
+}
+
+/* Midnight: the original navy, with a deep blue hero. */
+[data-theme="midnight"] {
+  --bg: #0b1017; --surface: #141b25; --raised: #1c2531; --line: #2a3543;
+  --ink: #eaf0f6; --ink-2: #a9b5c3; --ink-3: #8c99a8;
+  --accent: #5b9bff; --accent-ink: #061226; --accent-text: #85b5ff;
+  --pos: #56d08a; --neg: #ff8078; --warn: #eebb4d;
+  --h-bg: #133a75; --h-raised: #1f4a8c; --h-line: #34609f;
+  --h-ink: #ffffff; --h-ink-2: #c6d9f7;
+  --h-accent: #a9cdff; --h-accent-ink: #0c2650; --h-pos: #8df0b6; --h-neg: #ffc0b8;
+  --sell: #00a888; --div: #e76624; --h-sell: #1fc7a4; --h-div: #ff9a5c;
+}
+
+/* Evergreen: deep forest green with a lime line. */
+[data-theme="evergreen"] {
+  --bg: #031d19; --surface: #082a25; --raised: #103a33; --line: #1d4a42;
+  --ink: #eef8f0; --ink-2: #aecabf; --ink-3: #91b1a5;
+  --accent: #c9f26b; --accent-ink: #12300f; --accent-text: #c9f26b;
+  --pos: #74dfa2; --neg: #ff9a88; --warn: #f3c95e;
+  --h-bg: #0b4a3e; --h-raised: #135b4d; --h-line: #29705f;
+  --h-ink: #f5fff2; --h-ink-2: #bfe0d1;
+  --h-accent: #d3fa74; --h-accent-ink: #12300f; --h-pos: #93f2b9; --h-neg: #ffb8a8;
+  --sell: #9887ef; --div: #e76624; --h-sell: #b9abff; --h-div: #ff9a5c;
+}
+
+/* Carbon: true black, for OLED screens. Colour is kept for gains and losses. */
+[data-theme="carbon"] {
+  --bg: #000000; --surface: #0f0f0f; --raised: #1c1c1c; --line: #2c2c2c;
+  --ink: #f6f6f6; --ink-2: #b3b3b3; --ink-3: #969696;
+  --accent: #f6f6f6; --accent-ink: #000000; --accent-text: #f6f6f6;
+  --pos: #4fd17f; --neg: #ff7d74; --warn: #efbe4f;
+  --h-bg: #191919; --h-raised: #2a2a2a; --h-line: #3b3b3b;
+  --h-ink: #ffffff; --h-ink-2: #bdbdbd;
+  --h-accent: #ffffff; --h-accent-ink: #000000; --h-pos: #5fdc8d; --h-neg: #ff8f86;
+  --sell: #338ced; --div: #e76624; --h-sell: #4d9ff5; --h-div: #f0793a;
+}
+
+/* Dusk: plum shadows and peach light. */
+[data-theme="dusk"] {
+  --bg: #1a1122; --surface: #261932; --raised: #342343; --line: #443056;
+  --ink: #fbf1f6; --ink-2: #cfb9d2; --ink-3: #b39dbb;
+  --accent: #ffac8c; --accent-ink: #3b1522; --accent-text: #ffb89c;
+  --pos: #82dcaa; --neg: #ff8d9e; --warn: #f4cd72;
+  --h-bg: #632a4d; --h-raised: #78375f; --h-line: #8f4a74;
+  --h-ink: #fff6f2; --h-ink-2: #f0cbd6;
+  --h-accent: #ffc4a6; --h-accent-ink: #4a1a33; --h-pos: #a5f3c4; --h-neg: #ffc3c6;
+  --sell: #00a888; --div: #9887ef; --h-sell: #6db9ff; --h-div: #ff7aa8;
+}
+
+/* Daylight: white paper and a cobalt hero. */
+[data-theme="daylight"] {
+  --bg: #f5f5f2; --surface: #ffffff; --raised: #eeeeea; --line: #deded8;
+  --ink: #15181e; --ink-2: #4f5661; --ink-3: #636a75;
+  --accent: #1f4fe0; --accent-ink: #ffffff; --accent-text: #1c46c9;
+  --pos: #0a7238; --neg: #bf242c; --warn: #825400;
+  --h-bg: #1738b3; --h-raised: #284cc9; --h-line: #4a6bdc;
+  --h-ink: #ffffff; --h-ink-2: #dde6ff;
+  --h-accent: #ffffff; --h-accent-ink: #14309a; --h-pos: #a6f5c5; --h-neg: #ffcdc8;
+  --sell: #00b894; --div: #f47230; --h-sell: #4fdcbd; --h-div: #ffa36b;
+}
+
+/* Broadsheet: financial-paper pink with a teal hero. */
+[data-theme="broadsheet"] {
+  --bg: #fdeadd; --surface: #fff7f0; --raised: #f8e2d3; --line: #e8cfbe;
+  --ink: #2a1c17; --ink-2: #654c43; --ink-3: #74594e;
+  --accent: #0c626d; --accent-ink: #ffffff; --accent-text: #0b5963;
+  --pos: #14663a; --neg: #a8123e; --warn: #7d4c00;
+  --h-bg: #0c4c55; --h-raised: #1a5f69; --h-line: #35757f;
+  --h-ink: #fff7f0; --h-ink-2: #c8dedd;
+  --h-accent: #ffe1cb; --h-accent-ink: #0c3c43; --h-pos: #a4ecc0; --h-neg: #ffbfb4;
+  --sell: #6a4ce2; --div: #f47230; --h-sell: #b9abff; --h-div: #ff9a5c;
+}
+
+/* Terminal: green phosphor. Its type, corners and CRT backdrop are in terminal.css.
+   The text is pale mint; the neon is a highlight and never the colour of something to
+   be read at length. --signature (amber) is for recording a dividend and nothing else. */
+[data-theme="terminal"] {
+  color-scheme: dark;
+  --bg: #050a06; --surface: #09120b; --raised: #122416; --line: #245030;
+  --ink: #c3f7cc; --ink-2: #7cc48c; --ink-3: #7cc48c;
+  --accent: #41ff78; --accent-ink: #00200a; --accent-text: #41ff78;
+  --pos: #41ff78; --neg: #ff8b78; --warn: #f4f07a;
+  --h-bg: #09120b; --h-raised: #122416; --h-line: #245030;
+  --h-ink: #c3f7cc; --h-ink-2: #7cc48c;
+  --h-accent: #41ff78; --h-accent-ink: #00200a; --h-pos: #41ff78; --h-neg: #ff8b78;
+  --sell: #6cb8ff; --div: #ffa24d; --h-sell: #6cb8ff; --h-div: #ffa24d;
+  --c1: #6cb8ff; --c2: #ffa24d; --c3: #41ff78; --c4: #f08cff;
+  --c5: #f4f07a; --c6: #4de8e8; --c7: #ff8b78; --c8: #b7f06a;
+  --signature: #ffc233; --on-signature: #261a00;
+  --shade: transparent;
+}
+
+/* ----- Derived. Declared again on the parts a layout can put on the hero colour,
+   because a mix is resolved where it is
+   declared: inherited, it would keep the page's colours. ----- */
+[data-theme], .hero, .topbar, .income-toolbar {
+  --hover: color-mix(in oklab, var(--ink) 5%, var(--surface));
+  --grid: color-mix(in oklab, var(--ink) 13%, var(--surface));
+  --accent-soft: color-mix(in oklab, var(--accent) 17%, var(--surface));
+  --pos-soft: color-mix(in oklab, var(--pos) 13%, var(--surface));
+  --neg-soft: color-mix(in oklab, var(--neg) 13%, var(--surface));
+  --warn-soft: color-mix(in oklab, var(--warn) 14%, var(--surface));
+}

@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels its older run (e.g. after a Dependabot rebase); runs on
+# main and scheduled runs always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04   # pinned: ubuntu-latest moves to 26.04 on 2026-10-19
+    timeout-minutes: 15
+    steps:
+      # Actions pinned to commit SHAs (tags are mutable: supply-chain risk).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"   # matches the Docker image
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Lint (errors, bugbear)
+        run: ruff check --select F,E9,B .
+      - name: Type check
+        run: pyright app config.py wsgi.py
+      - name: Tests
+        run: python -m pytest -q
+      - name: Engine tests (stdlib only)
+        run: python tests/test_portfolio.py

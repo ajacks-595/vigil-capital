@@ -1,0 +1,77 @@
+services:
+  vigil:
+    build: .
+    image: vigil-capital:latest
+    container_name: vigil-capital
+    restart: unless-stopped
+    # Host:container. Change the host side (left) to remap on your LAN.
+    ports:
+      - "${PORT:-8765}:8765"
+    environment:
+      PORT: "8765"
+      HOST: "0.0.0.0"
+      DB_PATH: "/data/dashboard.db"
+      BASE_CURRENCY: "${BASE_CURRENCY:-GBP}"
+      SECRET_KEY: "${SECRET_KEY:-vigil-dev-key-change-me}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      GUNICORN_WORKERS: "${GUNICORN_WORKERS:-2}"
+      # Signing in is always required (see README "Security"). With neither of these
+      # set, you create the password on your first visit.
+      AUTH_PASSWORD_HASH: "${AUTH_PASSWORD_HASH:-}"
+      AUTH_PROXY_HEADER: "${AUTH_PROXY_HEADER:-}"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      PROXY_FIX_HOPS: "${PROXY_FIX_HOPS:-0}"
+      ALLOWED_CLIENTS: "${ALLOWED_CLIENTS:-}"
+      # Optional Trading 212 read-only sync
+      T212_API_KEY: "${T212_API_KEY:-}"
+      T212_API_SECRET: "${T212_API_SECRET:-}"
+      T212_ENV: "${T212_ENV:-demo}"
+      T212_DEFAULT_BOOK: "${T212_DEFAULT_BOOK:-swing}"
+      T212_ACCOUNT_TYPE: "${T212_ACCOUNT_TYPE:-GIA}"
+      T212_ISA_API_KEY: "${T212_ISA_API_KEY:-}"
+      T212_ISA_API_SECRET: "${T212_ISA_API_SECRET:-}"
+      # Optional AI review: any of Claude, Gemini, Lumo and your own Ollama (.env.example)
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      AI_MODEL: "${AI_MODEL:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-}"
+      LUMO_API_KEY: "${LUMO_API_KEY:-}"
+      LUMO_MODEL: "${LUMO_MODEL:-}"
+      OLLAMA_URL: "${OLLAMA_URL:-}"
+      OLLAMA_API_KEY: "${OLLAMA_API_KEY:-}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-}"
+      # Background alert/snapshot checks, in minutes (0 = off)
+      CHECK_INTERVAL_MINUTES: "${CHECK_INTERVAL_MINUTES:-15}"
+    # Use public DNS directly — yfinance needs fc.yahoo.com, which
+    # ad-blocking DNS such as AdGuard often blocks.
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    volumes:
+      # Named volume: SQLite data survives `docker compose down` + rebuilds.
+      - vigil-data:/data
+    # Hardening: no privilege escalation after the entrypoint drops to the
+    # app user via gosu (gosu doesn't need it), and bounded resources.
+    security_opt:
+      - no-new-privileges:true
+    # Read-only except the data volume and scratch space (yfinance keeps a small
+    # cache in the home folder). The capabilities are what the entrypoint uses to
+    # fix /data ownership and switch to the app user.
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/appuser:uid=10001,gid=999,mode=0700
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+    mem_limit: 768m
+    cpus: 1.5
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('PORT','8765'), timeout=5)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  vigil-data:

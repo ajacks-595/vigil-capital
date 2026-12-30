@@ -1,0 +1,280 @@
+/* Vigil Capital layouts: the same page arranged four ways. Colour belongs to
+   themes.css, so nothing here names one. The list is in app/appearance.py.
+
+   To add a layout: add it there, give it a .thumb-<name> in style.css, and a
+   section here. Below 760px every layout becomes one column with the tabs along
+   the bottom of the screen; that part is shared, at the end. */
+
+/* Studio and Cards give the hero its own field of colour by swapping the theme's
+   hero colours in; everything inside follows. Cards does it for the header too. */
+[data-layout="studio"] .hero,
+[data-layout="cards"] :is(.hero, .topbar, .income-toolbar) {
+  --surface: var(--h-bg); --raised: var(--h-raised); --line: var(--h-line);
+  --ink: var(--h-ink); --ink-2: var(--h-ink-2); --ink-3: var(--h-ink-2);
+  --accent: var(--h-accent); --accent-ink: var(--h-accent-ink); --accent-text: var(--h-accent);
+  --pos: var(--h-pos); --neg: var(--h-neg); --sell: var(--h-sell); --div: var(--h-div);
+}
+
+/* Figure and controls share the top row; the chart runs the full width below. */
+@media (min-width: 761px) {
+  :is([data-layout="studio"], [data-layout="cards"], [data-layout="classic"]) .hero:not(.hero-split) { grid-template-columns: minmax(min-content, 1fr) minmax(0, auto); }
+  :is([data-layout="studio"], [data-layout="cards"], [data-layout="classic"]) .hero:not(.hero-split) .hero-plot { display: contents; }
+  :is([data-layout="studio"], [data-layout="cards"], [data-layout="classic"]) .hero:not(.hero-split) .hero-bar { justify-content: flex-end; align-self: start; max-width: 560px; padding-top: var(--pad); }
+  :is([data-layout="studio"], [data-layout="cards"], [data-layout="classic"]) .hero .chart { grid-column: 1 / -1; margin-top: 14px; }
+  .hero-split { grid-template-columns: minmax(270px, 2fr) minmax(0, 3fr); }
+  .hero-split .hero-bar { padding-top: calc(var(--pad) + 1px); }
+}
+.hero-bar h2.is-plain { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.hero .chart-svg { border-radius: 0 0 var(--r) var(--r); }
+
+/* =========================== Studio =========================== */
+[data-layout="studio"] { --r: 18px; --r-s: 10px; --chart-h: 250px; }
+[data-layout="studio"] .cards { overflow: hidden; padding: 4px 0; border-radius: var(--r); background: var(--surface); }
+[data-layout="studio"] .card { padding: 16px var(--pad); }
+[data-layout="studio"] .card + .card { box-shadow: -1px 0 0 var(--line); }
+
+/* The side menu needs the room: any earlier and it would push the holdings table
+   out of its panel. Until then Studio has the menu across the top. */
+@media (min-width: 1240px) {
+  [data-layout="studio"] body { display: grid; grid-template-columns: 224px minmax(0, 1fr); align-items: start; }
+  [data-layout="studio"] body:has(.login-wrap) { display: block; }
+  [data-layout="studio"] .topbar { position: sticky; top: 0; z-index: 20; flex-flow: column nowrap; align-items: stretch; gap: 4px; height: 100vh; height: 100dvh; padding: 26px 14px 18px; overflow-y: auto; }
+  [data-layout="studio"] .topbar-actions { display: contents; }
+  [data-layout="studio"] .brand { padding: 0 10px 20px; }
+  [data-layout="studio"] .tab-bar { flex-direction: column; }
+  [data-layout="studio"] .tab-btn { padding: 10px 12px; }
+  [data-layout="studio"] .tab-count { margin-left: auto; }
+  [data-layout="studio"] .topbar .btn { justify-content: flex-start; width: 100%; padding-inline: 12px; background: transparent; color: var(--ink-2); }
+  [data-layout="studio"] .topbar .btn:hover { background: var(--hover); color: var(--ink); }
+  [data-layout="studio"] .topbar .btn-primary { order: 1; justify-content: center; margin: 18px 0 auto; background: var(--accent); color: var(--accent-ink); }
+  [data-layout="studio"] .topbar .btn-primary:hover { background: color-mix(in oklab, var(--accent) 86%, var(--ink)); color: var(--accent-ink); }
+  [data-layout="studio"] .topbar :is(#refresh-btn, #sync-t212-btn, .menu, .btn-ghost, .inline-form) { order: 2; }
+  [data-layout="studio"] .menu-list { position: static; margin: 4px 0; box-shadow: none; }
+  [data-layout="studio"] .status-line { order: 3; min-width: 0; padding: 12px 12px 0; }
+  [data-layout="studio"] .container { width: 100%; max-width: 1480px; padding: 22px 28px 48px 14px; }
+}
+@media (min-width: 1000px) {
+  [data-layout="studio"] .sidebar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [data-layout="studio"] .area-calendar { grid-column: 1 / -1; }
+}
+
+/* =========================== Cards =========================== */
+[data-layout="cards"] { --r: 22px; --r-s: 12px; --gap: 22px; --pad: 24px; --chart-h: 280px; --hero-size: clamp(44px, 7vw, 88px); --side: max(24px, calc((100vw - 1280px) / 2)); }
+[data-layout="cards"] .topbar { padding-inline: var(--side); background: var(--surface); }
+[data-layout="cards"] .tab-btn.active { background: var(--raised); }
+[data-layout="cards"] .btn-primary { border-radius: 30px; }
+[data-layout="cards"] .status-line { order: 1; min-width: 0; margin-left: auto; }
+[data-layout="cards"] .topbar-actions { order: 2; margin-left: 0; }
+[data-layout="cards"] .topbar .btn-ghost .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+[data-layout="cards"] .container { max-width: none; padding: 0 var(--side) 48px; }
+[data-layout="cards"] :is(.hero, .income-toolbar) { margin-inline: calc(var(--side) * -1); border-radius: 0; }
+[data-layout="cards"] .hero .chart-svg { border-radius: 0; }
+[data-layout="cards"] .income-toolbar { margin-bottom: 0; padding: 14px var(--side) 0; background: var(--surface); }
+[data-layout="cards"] .hero-head { padding: 26px var(--side) 0; }
+[data-layout="cards"] .hero-bar { padding-inline: var(--side); }
+[data-layout="cards"] .hero:not(.hero-split) .hero-bar { padding-left: 0; }
+[data-layout="cards"] .hero-split { padding-bottom: 14px; }
+[data-layout="cards"] .hero-split .hero-head { padding-right: 0; }
+[data-layout="cards"] .hero-split .hero-bar { padding-top: 27px; padding-left: 10px; }
+[data-layout="cards"] .pnl-rows { padding: 10px calc(var(--side) - 10px) 16px 0; }
+[data-layout="cards"] :is(.banner, .ask, .ask-setup) { margin-top: var(--gap); }
+[data-layout="cards"] .cards { gap: 26px 32px; margin: 30px 0 34px; }
+[data-layout="cards"] .card .value { font-size: 28px; }
+[data-layout="cards"] .panel-head h2 { font-size: 19px; }
+[data-layout="cards"] .panel:has(> .table-wrap > .holdings) .panel-head { padding: 0 0 14px; }
+@media (min-width: 1000px) {
+  [data-layout="cards"] .hero-split { grid-template-columns: calc(var(--side) + 500px) minmax(0, 1fr); }
+  [data-layout="cards"] .sidebar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [data-layout="cards"] .area-calendar { grid-column: 1 / -1; }
+}
+
+/* =========================== Desk =========================== */
+[data-layout="desk"] { --under-header: 40px; --r: 0px; --r-s: 3px; --gap: 0px; --pad: 12px; --row: 5px; --chart-h: 172px; --hero-size: 34px; }
+[data-layout="desk"] body { background: var(--surface); font-size: 13px; font-stretch: 90%; line-height: 1.35; word-spacing: .12em; }
+[data-layout="desk"] .topbar { position: sticky; top: 0; z-index: 20; flex-wrap: nowrap; gap: 14px; padding: 5px var(--pad); border-bottom: 1px solid var(--line); background: var(--bg); }
+[data-layout="desk"] .brand h1 { font-size: 15px; }
+[data-layout="desk"] .brand-mark { width: 20px; height: 20px; }
+[data-layout="desk"] .tab-btn { padding: 5px 10px; }
+[data-layout="desk"] .status-line { order: 1; margin-left: auto; min-width: 0; font-size: 12.5px; }
+[data-layout="desk"] .topbar-actions { order: 2; margin-left: 0; gap: 2px; }
+[data-layout="desk"] .container { max-width: none; padding: 0 0 32px; }
+[data-layout="desk"] .btn { min-height: 28px; padding: 3px 9px; }
+[data-layout="desk"] .btn-sm { min-height: 22px; padding: 0 8px; font-size: 12.5px; }
+[data-layout="desk"] .seg button { min-height: 22px; padding: 0 8px; font-size: 12.5px; }
+[data-layout="desk"] .modal { font-size: 14px; font-stretch: 100%; }
+[data-layout="desk"] .modal .btn { min-height: 34px; padding: 5px 13px; }
+[data-layout="desk"] :is(.hero, .panel, .income-toolbar, .cards) { border-bottom: 1px solid var(--line); }
+[data-layout="desk"] :is(.muted, .card .label, .card .sub2, .prox-meta, .dual small, .news .n-meta, .news .n-tick, .cal-main small, .ticker-cell .co, .data-table thead th, .chart-key, .hero-bar h2) { font-size: 12.5px; }
+[data-layout="desk"] .income-toolbar { padding: 7px var(--pad); }
+[data-layout="desk"] .card { padding: 8px var(--pad); box-shadow: 1px 0 0 var(--line); }
+[data-layout="desk"] .card .value { margin-top: 1px; font-size: 18px; }
+[data-layout="desk"] .card .sub2 { margin-top: 1px; }
+[data-layout="desk"] .panel-head { padding: 9px var(--pad) 5px; }
+[data-layout="desk"] .panel-head h2 { font-size: 14px; }
+[data-layout="desk"] .holdings :is(th, td) { padding-inline: 7px; }
+[data-layout="desk"] .holdings :is(th, td):first-child { padding-left: var(--pad); }
+[data-layout="desk"] .holdings :is(th, td):last-child { padding-right: var(--pad); }
+[data-layout="desk"] .holdings .spark { width: 62px; }
+[data-layout="desk"] .holdings .spark-svg { width: 56px; }
+[data-layout="desk"] .ticker-cell { flex-direction: row; align-items: center; gap: 8px; }
+[data-layout="desk"] .ticker-cell strong { font-size: 13px; }
+[data-layout="desk"] .ticker-cell .co { max-width: 125px; }
+@media (max-width: 1400px) { [data-layout="desk"] #holdings-table .co { display: none; } }
+[data-layout="desk"] .dual { flex-direction: row; align-items: baseline; gap: 7px; }
+[data-layout="desk"] .dual small { min-width: 6.4ch; text-align: right; }
+[data-layout="desk"] .spark-svg { height: 18px; }
+[data-layout="desk"] .prox-cell { grid-template-columns: 110px auto auto; align-items: center; gap: 9px; }
+[data-layout="desk"] .prox-svg { min-width: 0; }
+[data-layout="desk"] .pnl-rows { min-height: 76px; }
+[data-layout="desk"] .pnl-row { padding-block: 3px; }
+[data-layout="desk"] .pnl-num small { display: inline; margin-left: 7px; font-size: 12.5px; }
+[data-layout="desk"] .pnl-row { grid-template-columns: 64px minmax(0, 1fr) 150px; }
+[data-layout="desk"] .calendar li { gap: 9px; padding-block: 5px; }
+[data-layout="desk"] .cal-date { width: 48px; font-size: 12.5px; }
+[data-layout="desk"] .sidebar .cal-receive span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+[data-layout="desk"] .calendar-wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 430px), 1fr)); }
+[data-layout="desk"] .benchmarks li { padding: 5px 0; }
+[data-layout="desk"] .news { grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); }
+[data-layout="desk"] .news li { padding: 5px 0; }
+[data-layout="desk"] .news .n-tick { line-height: 17px; }
+[data-layout="desk"] .tab-link-bar { padding: 8px var(--pad); }
+[data-layout="desk"] #alloc-chart { max-width: 130px; }
+[data-layout="desk"] .alloc-legend { gap: 3px; }
+[data-layout="desk"] :is(.grid, .panel-spaced) { margin-bottom: 0; }
+[data-layout="desk"] .ask-side { border-right: 1px solid var(--line); }
+[data-layout="desk"] .msg-body h3 { font-size: 14px; }
+[data-layout="desk"] .foot { margin-top: 14px; }
+@media (min-width: 761px) {
+  /* Icons only; the names stay for screen readers and as tooltips. */
+  [data-layout="desk"] .topbar .btn:not(.btn-primary) .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  [data-layout="desk"] .hero { grid-template-columns: 250px minmax(0, 1fr); }
+  [data-layout="desk"] .hero-bar { padding-top: 9px; }
+  [data-layout="desk"] .hero-deltas { flex-direction: column; gap: 1px; }
+}
+@media (min-width: 761px) and (max-width: 1279px) {
+  [data-layout="desk"] .sidebar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [data-layout="desk"] .area-calendar { grid-column: 1 / -1; }
+}
+@media (min-width: 1280px) {
+  /* Main column and a full-height side column. The last row takes any slack, so a
+     longer side column never pushes the main panels apart. */
+  [data-layout="desk"] #tab-dividend:not([hidden]) { display: grid; grid-template: auto auto auto auto auto 1fr / minmax(0, 1fr) 344px; }
+  [data-layout="desk"] #tab-dividend .grid { display: contents; }
+  [data-layout="desk"] #summary-cards { grid-area: 1 / 1 / 2 / 3; }
+  [data-layout="desk"] #unconfirmed-panel { grid-area: 2 / 1; }
+  [data-layout="desk"] #tab-dividend .hero { grid-area: 3 / 1; }
+  [data-layout="desk"] #tab-dividend .panel-wide { grid-area: 4 / 1; }
+  [data-layout="desk"] .area-tax { grid-area: 5 / 1; }
+  [data-layout="desk"] .area-news { grid-area: 6 / 1; }
+  [data-layout="desk"] .sidebar { grid-area: 2 / 2 / 7 / 3; align-content: start; border-left: 1px solid var(--line); }
+  [data-layout="desk"] #tab-income:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [data-layout="desk"] #tab-income > :is(.income-toolbar, .hero, .cards, #closed-trades-panel) { grid-column: 1 / -1; }
+  [data-layout="desk"] #tab-income > :is(#income-periods-panel, #income-by-ticker-panel) { border-right: 1px solid var(--line); }
+  [data-layout="desk"] #closed-trades-panel { order: 1; }
+}
+
+/* =========================== Classic =========================== */
+[data-layout="classic"] { --under-header: 122px; --r: 10px; --r-s: 8px; --gap: 16px; --pad: 16px; --row: 9px; --chart-h: 200px; --hero-size: 34px; }
+[data-layout="classic"] .topbar { position: sticky; top: 0; z-index: 20; padding: 11px 20px 10px; border-bottom: 1px solid var(--line); }
+[data-layout="classic"] .tab-bar { order: 3; flex-basis: 100%; }
+[data-layout="classic"] .status-line { order: 1; margin-left: auto; min-width: 0; }
+[data-layout="classic"] .topbar-actions { order: 2; margin-left: 0; }
+[data-layout="classic"] .container { max-width: 1500px; padding: 16px 20px 40px; }
+[data-layout="classic"] :is(.hero, .panel, .card) { border: 1px solid var(--line); border-radius: var(--r); }
+[data-layout="classic"] .cards { gap: 14px; }
+[data-layout="classic"] .card { padding: 13px 16px; background: var(--surface); }
+[data-layout="classic"] .panel-head h2 { font-size: 15px; }
+@media (min-width: 1000px) and (max-width: 1399px) {
+  [data-layout="classic"] .sidebar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  [data-layout="classic"] .area-calendar { grid-column: 1 / -1; }
+}
+@media (min-width: 1400px) {
+  /* Holdings beside what they are made of, then the calendar beside the yields. */
+  [data-layout="classic"] .grid { grid-template: "hold alloc" auto "hold sectors" 1fr "cal bench" auto / minmax(0, 2.6fr) minmax(290px, 1fr); }
+  [data-layout="classic"] .sidebar { display: contents; }
+  [data-layout="classic"] .panel-wide { grid-area: hold; }
+  [data-layout="classic"] .area-alloc { grid-area: alloc; }
+  [data-layout="classic"] .area-sectors { grid-area: sectors; }
+  [data-layout="classic"] .area-calendar { grid-area: cal; }
+  [data-layout="classic"] .area-bench { grid-area: bench; }
+}
+
+/* =========================== Narrow screens, every layout =========================== */
+/* Holdings shown as cards need no box around them. */
+[data-rows="cards"] .panel:has(> .table-wrap > .holdings) { overflow: visible; border: 0; background: transparent; }
+[data-rows="cards"]:not([data-layout="cards"]) .panel:has(> .table-wrap > .holdings) .panel-head { padding: 6px 4px 10px; }
+[data-rows="cards"] .table-wrap:has(> .holdings) { overflow: visible; }
+@media (min-width: 761px) and (max-width: 1239px) {
+  [data-rows="table"] .holdings :is(th, td):not(:first-child, :last-child) { padding-inline: 7px; }
+  /* Not enough room for the names of the lesser actions beside the tabs. */
+  .topbar .btn:not(.btn-primary) .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .topbar .brand h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  html .topbar .topbar-actions { gap: 2px; margin-left: auto; }
+  html[data-layout="desk"] .topbar .topbar-actions, html[data-layout="classic"] .topbar .topbar-actions { margin-left: 0; }
+  :is([data-layout="studio"], [data-layout="cards"]) .status-line { flex-basis: 100%; order: 5; margin: -4px 0 0; }
+}
+@media (min-width: 761px) and (max-width: 890px) {
+  html .topbar { gap: 10px 8px; }
+  .topbar .tab-count { display: none; }
+  .topbar .btn-primary .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
+@media (max-width: 760px) {
+  :root { --gap: 14px; --pad: 18px; --chart-h: 200px; }
+  :root[data-layout="cards"] { --gap: 14px; --pad: 18px; --side: 16px; --chart-h: 220px; }
+  :root[data-layout="studio"] { --r: 16px; --chart-h: 200px; }
+  body { padding-bottom: calc(66px + env(safe-area-inset-bottom, 0px)); }
+  body:has(.login-wrap) { padding-bottom: 0; }
+  html .topbar { position: static; flex-wrap: nowrap; gap: 8px; padding: 9px 12px 9px 16px; border-bottom: 0; }
+  .brand h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .login-card .brand h1 { position: static; width: auto; height: auto; clip: auto; }
+  html .status-line { order: 1; flex: 1 1 0; min-width: 0; margin: 0; font-size: 13px; line-height: 1.25; }
+  .status-fx { display: none; }
+  html .topbar-actions { order: 2; gap: 0; margin: 0; }
+  .topbar .btn { width: 40px; height: 40px; padding: 0; }
+  .topbar .btn .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .topbar .btn-primary { margin-right: 4px; }
+  /* The tabs move to where a thumb reaches them. */
+  html .tab-bar { position: fixed; inset: auto 0 0 0; z-index: 25; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; padding: 5px 4px calc(5px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--surface); }
+  html .tab-btn { flex-direction: column; gap: 2px; min-height: 52px; padding: 5px 4px; font-size: 13px; }
+  .tab-btn .icon { width: 21px; height: 21px; }
+  .tab-count { display: none; }
+  .ask { grid-template-columns: minmax(0, 1fr); }
+  .ask-side { position: static; order: 1; }
+  .ask-chats { max-height: none; }
+  .ask-main { min-height: calc(100dvh - 160px); }
+  .ask-starters { grid-template-columns: minmax(0, 1fr); }
+  .ask-form { bottom: calc(63px + env(safe-area-inset-bottom, 0px)); padding-bottom: 12px; }
+  .ask-note { order: 1; flex-basis: 100%; }
+  .toast { bottom: calc(80px + env(safe-area-inset-bottom, 0px)); width: max-content; }
+  html .container { padding: 6px 12px 28px; }
+  html[data-layout="desk"] .container { padding: 0 0 24px; }
+  html[data-layout="cards"] .container { padding: 0 var(--side) 28px; }
+  .hero-value { font-size: clamp(36px, 11.5vw, 52px); }
+  .hero-deltas { min-height: 46px; min-height: calc(2lh + 4px); align-content: start; }  /* two lines, loaded or not */
+  html .hero-bar { padding: 14px var(--pad) 0; }
+  html .hero:not(.hero-split) .hero-bar { padding-left: var(--pad); }
+  .hero-bar h2 { flex-basis: 100%; }
+  .chart { margin-top: 8px; }
+  html[data-layout="cards"] :is(.hero-bar, .hero:not(.hero-split) .hero-bar) { padding-inline: var(--side); }
+  html .pnl-rows { padding-inline: calc(var(--pad) - 10px); }
+  html[data-layout="cards"] .pnl-rows { padding-inline: calc(var(--side) - 10px); }
+  html .pnl-row { grid-template-columns: 58px minmax(0, 1fr) 100px; gap: 10px; }
+  html .cards, html #summary-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  html[data-layout="cards"] .cards { gap: 18px 14px; margin: 20px 0 24px; }
+  html .card .value { font-size: 20px; }
+  html[data-layout="studio"] .card { padding: 12px var(--pad); }
+  html[data-layout="studio"] .card + .card { box-shadow: none; }
+  .calendar li { flex-wrap: wrap; row-gap: 8px; }
+  .calendar-wide .cal-actions { flex-basis: 100%; }
+  .calendar-wide .cal-actions .btn { flex: 1; }
+  .hero-bar .seg button { padding-inline: 9px; }
+  .income-toolbar .seg { flex-wrap: wrap; }  /* all the choices in view, not cut off */
+  .modal-overlay { padding: 0; }
+  .modal-overlay .modal { min-height: 100%; border-radius: 0; }
+  .modal-body { padding-inline: 18px; }
+  .modal-head { padding-left: 18px; }
+  /* The Appearance panel covers the lower part only: the change shows above it. */
+  .modal-overlay.is-sheet { align-items: flex-end; }
+  .is-sheet .modal { min-height: 0; max-width: none; max-height: 62dvh; border-radius: 20px 20px 0 0; }
+  .is-sheet .modal-head { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+}

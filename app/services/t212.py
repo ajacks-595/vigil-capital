@@ -1,0 +1,976 @@
+"""Optional read-only Trading 212 sync service (Public API v0).
+
+Connects to ``https://{env}.trading212.com/api/v0`` using HTTP Basic Auth
+(base64(T212_API_KEY:T212_API_SECRET)) and calls ONLY read endpoints:
+
+  * GET /equity/account/summary
+  * GET /equity/positions
+  * GET /equity/history/orders
+  * GET /equity/history/dividends
+  * GET /equity/history/transactions   (interest on cash and from share lending)
+
+The API covers the Invest and Stocks ISA accounts only (not the SIPP or Cash ISA),
+and each has its own key. Nothing in it says which account a key belongs to, so the
+settings do. Each account is synced separately, in its own transaction.
+
+All monetary values returned by Trading 212 in the primary account currency
+(GBP) are stored directly with ``price_currency="GBP"`` and ``fx_rate=None``
+(or ``amount_received_gbp`` for dividends) so no second USD->GBP FX conversion
+is ever applied. Syncing is strictly idempotent via ``external_id``, and all of a
+sync is written in one transaction.
+
+Anything that can't be imported faithfully (share splits and other corporate
+actions, amounts in an unexpected currency) is reported in ``needs_review``
+rather than guessed at, and the resulting share counts are compared with the
+broker's own in ``mismatches``. Where the user typed trades for a holding that don't
+line up with the broker's, neither is touched: the holding is listed in ``conflicts``
+until the user says which to use (`choose_trades`), as importing would count the
+same shares twice.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+import math
+import time
+from collections import defaultdict
+from collections.abc import Callable
+from typing import Any, NamedTuple
+
+import requests
+from flask import current_app
+
+from config import Config
+
+from .. import cache
+from .. import repository as repo
+from ..core.portfolio import parse_date
+from ..validation import (
+    BOOKS,
+    TICKER_RE,
+    TRADE_MAX_FUTURE_DAYS,
+    norm_price_currency,
+    norm_quote_currency,
+    parse_number,
+    valid_date,
+)
+
+logger = logging.getLogger(__name__)
+
+_API_PREFIX = "/api/v0"
+_ALLOWED_ENVS = {"demo", "live"}
+_TIMEOUT = (5.0, 15.0)
+_MAX_PAGES = 1000  # a safety stop; the rate limit bites long before this
+MAX_RATE_LIMIT_WAIT_SEC = 10.0
+_RESUME_TTL = 60 * 60 * 24  # how long a part-fetched history is kept
+
+# Exposed at module level so tests can deterministically verify throttling.
+_sleep = time.sleep
+_now = time.time
+
+
+class T212Error(RuntimeError):
+    """Base error for Trading 212 sync failures (never contains secrets)."""
+
+
+class T212ConfigError(T212Error):
+    """Missing or invalid Trading 212 configuration."""
+
+
+class T212AuthError(T212Error):
+    """Upstream rejected the configured API credentials."""
+
+
+class T212PermissionError(T212AuthError):
+    """The key is valid but wasn't given the permission this endpoint needs."""
+
+
+class T212RateLimitError(T212Error):
+    """Upstream rate limit reached or reset window too long to wait inline."""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class T212ConnectionError(T212Error):
+    """Network, timeout, or unexpected HTTP error communicating with T212."""
+
+
+def _setting_str(name: str, default: str = "") -> str:
+    try:
+        val = current_app.config.get(name)
+        if val is not None:
+            return str(val).strip()
+    except RuntimeError:
+        pass
+    return str(getattr(Config, name, default) or default).strip()
+
+
+# The accounts Trading 212's API serves.
+_API_ACCOUNTS = ("GIA", "ISA")
+
+
+class Account(NamedTuple):
+    account_type: str
+    api_key: str
+    api_secret: str
+
+
+def _key_pairs() -> list[tuple[str, str, str]]:
+    """[(account type, key, secret)] for each complete pair in the settings."""
+    first = (_setting_str("T212_ACCOUNT_TYPE", "GIA") or "GIA").upper()
+    pairs = [(first, _setting_str("T212_API_KEY"), _setting_str("T212_API_SECRET")),
+             ("ISA", _setting_str("T212_ISA_API_KEY"), _setting_str("T212_ISA_API_SECRET"))]
+    return [p for p in pairs if p[1] and p[2]]
+
+
+def is_configured() -> bool:
+    """True when at least one key and secret are both set."""
+    return bool(_key_pairs())
+
+
+def synced_accounts() -> set[str]:
+    """Account types whose cash and interest come from Trading 212."""
+    return {kind for kind, _, _ in _key_pairs()}
+
+
+def _get_config() -> tuple[list[Account], str, str]:
+    accounts = [Account(*p) for p in _key_pairs()]
+    if not accounts:
+        raise T212ConfigError(
+            "Trading 212 sync is not configured (set T212_API_KEY and T212_API_SECRET)"
+        )
+    kinds = [a.account_type for a in accounts]
+    if any(k not in _API_ACCOUNTS for k in kinds):
+        raise T212ConfigError(
+            "T212_ACCOUNT_TYPE must be 'GIA' or 'ISA': Trading 212's API doesn't "
+            "cover the SIPP or Cash ISA")
+    if len(set(kinds)) < len(kinds):
+        raise T212ConfigError(
+            "both Trading 212 keys are set as the ISA: use T212_API_KEY for the "
+            "Invest account (T212_ACCOUNT_TYPE=GIA) and T212_ISA_API_KEY for the ISA")
+    env = (_setting_str("T212_ENV", "demo") or "demo").lower()
+    if env not in _ALLOWED_ENVS:
+        raise T212ConfigError("T212_ENV must be 'demo' or 'live'")
+    default_book = (_setting_str("T212_DEFAULT_BOOK", "swing") or "swing").lower()
+    if default_book not in BOOKS:
+        raise T212ConfigError("T212_DEFAULT_BOOK must be 'swing' or 'dividend'")
+    return accounts, env, default_book
+
+
+def normalize_t212_ticker(raw: str | None) -> str | None:
+    """Convert Trading 212 instrument tickers (e.g. AAPL_US_EQ, VUSA_l_EQ)
+    to Yahoo Finance symbols validated against TICKER_RE."""
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+
+    if s.endswith("_US_EQ"):
+        sym = s[:-6].replace("_", "-").upper()
+    elif s.endswith("_l_EQ"):
+        sym = s[:-5].upper() + ".L"
+    elif s.endswith("l_EQ") and len(s) > 4:
+        sym = s[:-4].upper() + ".L"
+    elif s.endswith("_d_EQ"):
+        sym = s[:-5].upper() + ".DE"
+    elif s.endswith("d_EQ") and len(s) > 4:
+        sym = s[:-4].upper() + ".DE"
+    elif s.endswith("_a_EQ"):
+        sym = s[:-5].upper() + ".AS"
+    elif s.endswith("a_EQ") and len(s) > 4:
+        sym = s[:-4].upper() + ".AS"
+    elif s.endswith("_p_EQ"):
+        sym = s[:-5].upper() + ".PA"
+    elif s.endswith("p_EQ") and len(s) > 4:
+        sym = s[:-4].upper() + ".PA"
+    elif s.endswith("_s_EQ"):
+        sym = s[:-5].upper() + ".SW"
+    elif s.endswith("s_EQ") and len(s) > 4:
+        sym = s[:-4].upper() + ".SW"
+    elif s.endswith("_EQ"):
+        sym = s[:-3].replace("_", "-").upper()
+    else:
+        sym = s.upper()
+
+    return sym if TICKER_RE.match(sym) else None
+
+
+def _parse_header_float(headers: Any, name: str) -> float | None:
+    if not headers:
+        return None
+    raw = headers.get(name)
+    if raw is None:
+        return None
+    val = parse_number(raw)
+    return val
+
+
+def _parse_header_int(headers: Any, name: str) -> int | None:
+    val = _parse_header_float(headers, name)
+    return int(val) if val is not None else None
+
+
+def _compute_retry_after(headers: Any) -> float | None:
+    retry = _parse_header_float(headers, "Retry-After")
+    if retry is not None and retry >= 0:
+        return retry
+    reset_ts = _parse_header_float(headers, "x-ratelimit-reset")
+    if reset_ts is not None:
+        return max(0.0, reset_ts - _now())
+    return None
+
+
+class T212Client:
+    """Thin read-only Trading 212 v0 API client using HTTP Basic Auth."""
+
+    def __init__(
+        self,
+        api_key: str,
+        api_secret: str,
+        env: str = "demo",
+        timeout: tuple[float, float] = _TIMEOUT,
+    ) -> None:
+        if env not in _ALLOWED_ENVS:
+            raise T212ConfigError("T212_ENV must be 'demo' or 'live'")
+        self.env = env
+        self.origin = f"https://{env}.trading212.com"
+        self.api_base = f"{self.origin}{_API_PREFIX}"
+        self.timeout = timeout
+        token = base64.b64encode(f"{api_key}:{api_secret}".encode()).decode("ascii")
+        self._auth_header = f"Basic {token}"
+        # Identifies the account in stored markers without storing the key.
+        self.account_tag = f"{env}:{hashlib.sha256(token.encode()).hexdigest()[:12]}"
+
+    def _request_json(
+        self, url: str, params: dict[str, Any] | None = None
+    ) -> tuple[Any, dict[str, Any]]:
+        headers = {
+            "Authorization": self._auth_header,
+            "Accept": "application/json",
+        }
+        try:
+            resp = requests.get(
+                url,
+                headers=headers,
+                params=params,
+                timeout=self.timeout,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            logger.warning("T212 request failed: %s", type(exc).__name__)
+            raise T212ConnectionError("Trading 212 is unreachable") from exc
+
+        if resp.status_code == 429:
+            wait = _compute_retry_after(resp.headers)
+            sec_msg = (
+                f"; retry in ~{int(math.ceil(wait))}s"
+                if wait is not None
+                else ""
+            )
+            raise T212RateLimitError(
+                f"Trading 212 rate limit exceeded{sec_msg}", retry_after=wait
+            )
+        if resp.status_code == 403:
+            raise T212PermissionError(
+                "the Trading 212 API key is missing a permission: give it Account data, "
+                "History (orders, dividends, transactions) and Portfolio")
+        if resp.status_code == 401:
+            raise T212AuthError(
+                "Trading 212 rejected the API credentials "
+                "(check T212_API_KEY, T212_API_SECRET and T212_ENV)"
+            )
+        if resp.status_code >= 400:
+            raise T212ConnectionError(
+                f"Trading 212 returned HTTP {resp.status_code}"
+            )
+
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise T212ConnectionError("Trading 212 returned invalid JSON") from exc
+
+        rate_info = {
+            "remaining": _parse_header_int(resp.headers, "x-ratelimit-remaining"),
+            "reset": _parse_header_float(resp.headers, "x-ratelimit-reset"),
+        }
+        return data, rate_info
+
+    def _resolve_next_url(self, endpoint_path: str, next_page_path: str) -> str | None:
+        raw = next_page_path.strip()
+        if not raw:
+            return None
+        # Reject cross-origin or protocol-relative targets so Basic Auth is never
+        # sent outside Trading 212.
+        if raw.startswith("//") or "://" in raw:
+            logger.warning("ignoring non-relative T212 nextPagePath")
+            return None
+        if raw.startswith("/api/v0/"):
+            if not raw.startswith("/api/v0/equity/"):
+                logger.warning("ignoring unexpected T212 nextPagePath scope")
+                return None
+            return f"{self.origin}{raw}"
+        if raw.startswith("/equity/"):
+            return f"{self.api_base}{raw}"
+        if raw.startswith("?"):
+            return f"{self.api_base}{endpoint_path}{raw}"
+        if "cursor=" in raw or "limit=" in raw:
+            return f"{self.api_base}{endpoint_path}?{raw.lstrip('?')}"
+        logger.warning("ignoring unrecognised T212 nextPagePath format")
+        return None
+
+    def _get_paginated(self, endpoint_path: str, limit: int = 50,
+                       known: Callable[[list[dict]], bool] | None = None) -> list[dict]:
+        """All items of a history endpoint, newest first.
+
+        `known(page)` returning True means that page is already stored, and so is
+        everything older: paging stops there. If the rate limit is reached part
+        way, the pages so far are kept and the next call carries on from them, so
+        a long history needs several syncs, not one impossible one."""
+        resume_key = f"t212resume:{self.account_tag}:{endpoint_path}"
+        next_url: str | None = f"{self.api_base}{endpoint_path}"
+        params: dict[str, Any] | None = {"limit": limit}
+        items: list[dict] = []
+        seen: set[str] = set()
+        saved = cache.get_entry(resume_key)
+        if saved and saved["fresh"]:
+            items, next_url, params = saved["value"]["items"], saved["value"]["next"], None
+
+        def pause(exc: T212RateLimitError) -> T212RateLimitError:
+            cache.set_value(resume_key, {"items": items, "next": next_url}, _RESUME_TTL)
+            return T212RateLimitError(
+                f"{exc} ({len(items)} records fetched so far; sync again to continue)",
+                retry_after=exc.retry_after)
+
+        for _ in range(_MAX_PAGES):
+            if not next_url or next_url in seen:
+                break
+            seen.add(next_url)
+            try:
+                data, rl = self._request_json(next_url, params=params)
+            except T212RateLimitError as exc:
+                raise (pause(exc) if items else exc) from exc
+            if isinstance(data, list):
+                items.extend(x for x in data if isinstance(x, dict))
+                break
+            if not isinstance(data, dict):
+                break
+            raw_items = data.get("items")
+            page = ([x for x in raw_items if isinstance(x, dict)]
+                    if isinstance(raw_items, list) else [])
+            items.extend(page)
+            if page and known is not None and known(page):
+                break
+            next_path = data.get("nextPagePath")
+            if not next_path:
+                break
+            resolved = self._resolve_next_url(endpoint_path, str(next_path))
+            if not resolved or resolved in seen:
+                break
+
+            next_url, params = resolved, None
+            remaining = rl.get("remaining")
+            if remaining is not None and remaining <= 0:
+                reset_ts = rl.get("reset")
+                wait = max(0.0, reset_ts - _now()) if reset_ts is not None else 1.0
+                if wait > MAX_RATE_LIMIT_WAIT_SEC:
+                    raise pause(T212RateLimitError(
+                        f"Trading 212 rate limit reached; retry in ~{int(math.ceil(wait))}s",
+                        retry_after=wait,
+                    ))
+                if wait > 0:
+                    _sleep(wait)
+
+        cache.delete(resume_key)
+        return items
+
+    def get_account_summary(self) -> dict:
+        data, _ = self._request_json(f"{self.api_base}/equity/account/summary")
+        return data if isinstance(data, dict) else {}
+
+    def get_positions(self) -> list[dict]:
+        data, _ = self._request_json(f"{self.api_base}/equity/positions")
+        if not isinstance(data, list):
+            return []
+        return [x for x in data if isinstance(x, dict)]
+
+    def get_order_history(
+        self, known: Callable[[list[dict]], bool] | None = None) -> list[dict]:
+        return self._get_paginated("/equity/history/orders", known=known)
+
+    def get_dividend_history(
+        self, known: Callable[[list[dict]], bool] | None = None) -> list[dict]:
+        return self._get_paginated("/equity/history/dividends", known=known)
+
+    def get_transactions(
+        self, known: Callable[[list[dict]], bool] | None = None) -> list[dict]:
+        return self._get_paginated("/equity/history/transactions", known=known)
+
+
+# --------------------------------------------------------------------------- #
+# Payload normalisation & idempotent DB import
+# --------------------------------------------------------------------------- #
+
+def _parse_iso_date(raw: Any, *, max_future_days: int = TRADE_MAX_FUTURE_DAYS) -> str | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    candidate = raw.strip()[:10]
+    return candidate if valid_date(candidate, max_future_days) else None
+
+
+def _ensure_holding(
+    ticker: str,
+    *,
+    name: str | None = None,
+    currency: str | None = None,
+    default_book: str = "swing",
+    account_type: str = "GIA",
+) -> tuple[int, bool]:
+    """Return (holding_id, created). Never overwrites existing user metadata."""
+    existing = repo.get_holding_by_ticker(ticker, account_type)
+    if existing:
+        if not existing.get("name") and name:
+            repo.set_holding_name(existing["id"], name[:200])
+        return existing["id"], False
+
+    inferred_cur = norm_quote_currency(currency)
+    if not inferred_cur:
+        inferred_cur = "GBp" if ticker.endswith(".L") else "USD"
+    hid = repo.create_holding(
+        ticker=ticker,
+        name=name[:200] if name else None,
+        currency=inferred_cur,
+        account_type=account_type,
+        book=default_book,
+        commit=False,
+    )
+    return hid, True
+
+
+def _extract_taxes_gbp(taxes_raw: Any) -> float:
+    if not isinstance(taxes_raw, list):
+        return 0.0
+    total = 0.0
+    for tx in taxes_raw:
+        if not isinstance(tx, dict):
+            continue
+        cur = str(tx.get("currency") or "GBP").strip().upper()
+        if cur != "GBP":
+            continue
+        q = parse_number(tx.get("quantity"))
+        if q is not None:
+            total += abs(q)
+    return total
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+class NeedsReview(Exception):
+    """A record that is real but can't be imported faithfully. The message says
+    what it is, for the user to enter by hand."""
+
+
+# Fills that are ordinary buys and sells. Everything else in the API's list
+# (STOCK_SPLIT, SPIN_OFF, SCRIP_STOCK_DIVIDENDS, ...) changes the share count
+# without a price, so booking it as a trade would corrupt the cost basis: a
+# reverse split would become a sale for nothing.
+_TRADE_FILLS = {"", "TRADE"}
+# Order states in which nothing more will be filled.
+_FINAL_STATES = {"", "FILLED", "CANCELLED", "REJECTED", "REPLACED"}
+
+
+def _first(*values: Any) -> Any:
+    return next((v for v in values if v is not None), None)
+
+
+def _parse_order_item(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Normalise a T212 historical order/fill record into a Vigil trade dict.
+
+    None means there is nothing to import (never filled, or unusable). Raises
+    NeedsReview for something real that the user has to enter by hand."""
+    raw_order = item.get("order")
+    raw_fill = item.get("fill")
+    order: dict[str, Any] = raw_order if isinstance(raw_order, dict) else item
+    has_fill = isinstance(raw_fill, dict)
+    fill: dict[str, Any] = raw_fill if isinstance(raw_fill, dict) else item
+
+    # A fill is a completed trade whatever became of the rest of its order. Without
+    # one, only trust an order that has finished: part-filled ones still change.
+    status = str(order.get("status") or item.get("status") or "").strip().upper()
+    if not has_fill and status not in _FINAL_STATES:
+        return None
+
+    instrument = _as_dict(order.get("instrument"))
+    raw_ticker = (
+        order.get("ticker")
+        or instrument.get("ticker")
+        or item.get("ticker")
+        or item.get("instrumentCode")
+    )
+    ticker = normalize_t212_ticker(raw_ticker)
+    if not ticker:
+        return None
+
+    order_id = order.get("id")
+    fill_id = fill.get("id") if has_fill else None
+    if order_id is not None and fill_id is not None:
+        ext_id = f"t212:order:{order_id}:fill:{fill_id}"
+    elif order_id is not None:
+        ext_id = f"t212:order:{order_id}"
+    elif fill_id is not None:
+        ext_id = f"t212:fill:{fill_id}"
+    else:
+        return None
+
+    raw_qty = _first(fill.get("quantity") if has_fill else None,
+                     order.get("filledQuantity"))
+    if raw_qty is None and status in ("", "FILLED"):
+        raw_qty = order.get("quantity")  # the requested amount: only if all filled
+    qty = parse_number(raw_qty)
+    if qty is None or qty == 0:
+        return None
+    shares = abs(qty)
+
+    side = str(order.get("side") or item.get("side") or "").strip().upper()
+    if not side:
+        side = "SELL" if qty < 0 else "BUY"
+    if side not in ("BUY", "SELL"):
+        return None
+
+    trade_date = next(filter(None, map(_parse_iso_date, (
+        fill.get("filledAt"),
+        order.get("dateExecuted"),
+        order.get("dateModified"),
+        order.get("createdAt"),
+        item.get("dateExecuted"),
+        item.get("createdAt"),
+    ))), None)
+    what = f"{ticker}: {shares:g} shares on {trade_date or 'an unknown date'}"
+
+    kind = str(fill.get("type") or "").strip().upper() if has_fill else ""
+    if kind not in _TRADE_FILLS:
+        raise NeedsReview(f"{what} ({kind.replace('_', ' ').lower()})")
+
+    wallet = _as_dict(fill.get("walletImpact"))
+    fees = _extract_taxes_gbp(_first(wallet.get("taxes"), order.get("taxes")))
+
+    # walletImpact is in the account currency, which sync() has checked is GBP,
+    # even for US stocks. Those amounts are stored as GBP with no FX rate, so the
+    # calc engine never applies a second USD->GBP conversion.
+    price_currency = "GBP"
+    net_val = parse_number(_first(wallet.get("netValue"), wallet.get("totalCost")))
+    filled_val = parse_number(_first(order.get("filledValue"), item.get("filledValue")))
+    fill_price = parse_number(_first(fill.get("price"), item.get("fillPrice")))
+    if net_val is not None:
+        if str(wallet.get("currency") or "GBP").strip().upper() != "GBP":
+            raise NeedsReview(f"{what} (settled in {wallet['currency']}, not GBP)")
+        net_gbp = abs(net_val)
+        if side == "SELL":
+            gross = net_gbp + fees       # proceeds are stored before fees
+        elif net_gbp > fees:
+            gross = net_gbp - fees       # cost is stored before fees
+        else:
+            gross, fees = net_gbp, 0.0
+        price_per_share = gross / shares
+    elif filled_val is not None:
+        price_currency = _trade_currency(order.get("currency") or "GBP", what)
+        price_per_share = abs(filled_val) / shares
+    elif fill_price is not None and fill_price >= 0:
+        # The quote, so in the instrument's currency (dollars for a US stock).
+        price_currency = _trade_currency(
+            instrument.get("currencyCode") or instrument.get("currency"), what)
+        price_per_share = fill_price
+    else:
+        return None
+
+    return {
+        "ticker": ticker,
+        "name": instrument.get("name"),
+        "currency": instrument.get("currencyCode") or instrument.get("currency"),
+        "side": side,
+        "shares": shares,
+        "price_per_share": price_per_share,
+        "price_currency": price_currency,
+        "fees": fees,
+        "trade_date": trade_date,
+        "external_id": ext_id,
+    }
+
+
+def _trade_currency(raw: Any, what: str) -> str:
+    cur = norm_price_currency(raw)
+    if cur is None:
+        raise NeedsReview(f"{what} (price currency {raw or 'not given'})")
+    return cur
+
+
+def _parse_dividend_item(item: dict) -> dict | None:
+    raw_ticker = item.get("ticker") or item.get("instrumentCode")
+    ticker = normalize_t212_ticker(raw_ticker)
+    if not ticker:
+        return None
+    ref = item.get("reference") or item.get("id")
+    if ref is None or str(ref).strip() == "":
+        return None
+    amount_gbp = parse_number(item.get("amount"))
+    if amount_gbp is None or amount_gbp < 0:
+        return None
+
+    qty = parse_number(item.get("quantity"))
+    shares_at_record = abs(qty) if (qty is not None and qty > 0) else None
+    # Before tax and in the share's own currency, while `amount` is the pounds that
+    # arrived. Without that currency it can't be stored without mislabelling it.
+    aps_currency = norm_quote_currency(item.get("tickerCurrency"))
+    gross_aps = parse_number(item.get("grossAmountPerShare")) if aps_currency else None
+    if gross_aps is not None and gross_aps < 0:
+        gross_aps = None
+    pay_date = _parse_iso_date(item.get("paidOn"))
+
+    return {
+        "ticker": ticker,
+        "pay_date": pay_date,
+        "shares_at_record": shares_at_record,
+        "amount_per_share": gross_aps,
+        "currency": aps_currency or "GBP",
+        "amount_received_gbp": amount_gbp,
+        "external_id": f"t212:div:{str(ref).strip()}",
+    }
+
+
+# What Trading 212 calls interest, and what it is here. Every other transaction
+# (deposits, withdrawals, transfers, fees) is money moving, not money made.
+_INTEREST_KINDS = {"INTEREST_ON_FREE_CASH": "cash", "LENDING_INTEREST": "lending"}
+
+
+def _parse_interest_item(item: dict) -> dict | None:
+    kind = _INTEREST_KINDS.get(str(item.get("type") or "").strip().upper())
+    ref = item.get("reference")
+    amount = parse_number(item.get("amount"))
+    paid = _parse_iso_date(item.get("dateTime"))
+    if kind is None or ref in (None, "") or not amount or paid is None:
+        return None
+    currency = str(item.get("currency") or "GBP").strip().upper()
+    if currency != "GBP":
+        raise NeedsReview(f"interest of {amount:g} {currency} on {paid}")
+    return {"kind": kind, "paid_date": paid, "amount_gbp": amount,
+            "external_id": f"t212:txn:{str(ref).strip()}"}
+
+
+def _full_history_key(account_type: str) -> str:
+    return f"t212:full_history:{account_type}"
+
+
+def _already_stored(external_ids: Callable[[dict], str | None],
+                    exists: Callable[[str], bool]) -> Callable[[list[dict]], bool]:
+    """A page test for `_get_paginated`: every importable record on it is known."""
+    def known(page: list[dict]) -> bool:
+        ids = [i for i in map(external_ids, page) if i]
+        return bool(ids) and all(map(exists, ids))
+    return known
+
+
+def _ext_id(parse: Callable[[dict], dict | None]) -> Callable[[dict], str | None]:
+    def external_id(raw: dict) -> str | None:
+        try:
+            parsed = parse(raw)
+        except NeedsReview:
+            return None
+        return parsed["external_id"] if parsed else None
+    return external_id
+
+
+_COUNTS = ("holdings_created", "purchases_added", "sales_added", "dividends_added",
+           "interest_added", "orders_skipped", "dividends_skipped")
+_LISTS = ("needs_review", "mismatches", "conflicts")
+
+
+def sync(client: T212Client | None = None) -> dict:
+    """Sync every configured account, read-only and idempotent. Each is stored whole
+    or not at all. One failing doesn't stop the other: it is listed in `errors`,
+    unless nothing could be synced, when its error is raised. `client` replaces the
+    real one (tests)."""
+    accounts, env, default_book = _get_config()
+    done: list[dict] = []
+    errors: list[dict] = []
+    failure: T212Error | None = None
+    for a in accounts:
+        try:
+            done.append(_sync_account(
+                client or T212Client(a.api_key, a.api_secret, env=env),
+                a.account_type, default_book))
+        except T212Error as exc:
+            failure = failure or exc
+            errors.append({"account_type": a.account_type, "error": str(exc)})
+    if failure and not done:
+        raise failure
+    return {
+        "synced": True, "env": env, "errors": errors,
+        "positions_seen": sum(r["positions_seen"] for r in done),
+        **{k: sum(r[k] for r in done) for k in _COUNTS},
+        **{k: [x for r in done for x in r[k]] for k in _LISTS},
+        "accounts": [r["account"] for r in done],
+    }
+
+
+def _sync_account(client: T212Client, account_type: str, default_book: str) -> dict:
+    summary = client.get_account_summary()
+    currency = str(summary.get("currency") or "GBP").strip().upper()
+    if currency != "GBP":
+        # Every amount is stored as sterling, so anything else would be wrong.
+        raise T212ConfigError(
+            f"the Trading 212 account is in {currency}; only GBP accounts can be synced")
+    positions = client.get_positions()
+    # Once the whole history has been stored, only new pages are needed.
+    marker = _full_history_key(account_type)
+    full = repo.get_meta(marker) == client.account_tag
+
+    def known(parse, exists):
+        return _already_stored(_ext_id(parse), exists) if full else None
+
+    orders = client.get_order_history(
+        known=known(_parse_order_item, repo.trade_external_id_exists))
+    dividends = client.get_dividend_history(
+        known=known(_parse_dividend_item, repo.dividend_external_id_exists))
+    missing: list[str] = []
+    try:
+        transactions = client.get_transactions(
+            known=known(_parse_interest_item, repo.interest_external_id_exists))
+    except T212PermissionError:
+        # Interest is an extra: a key made before it was needed still syncs the rest.
+        transactions = []
+        missing.append("interest on cash: the API key needs the "
+                       "“History: transactions” permission")
+
+    cash = _as_dict(summary.get("cash"))
+    parts = [parse_number(cash.get(k)) for k in ("availableToTrade", "reservedForOrders", "inPies")]
+    balance = sum(p or 0.0 for p in parts) if parts[0] is not None else None
+    try:
+        result = _store(positions, orders, dividends, transactions, default_book, account_type)
+        result["needs_review"] += missing
+        if balance is not None:
+            repo.set_cash_account(account_type, source="t212", cash_gbp=round(balance, 2))
+        # A held-back holding needs its whole history again once it is settled.
+        if not result["conflicts"] and not missing:
+            repo.set_meta(marker, client.account_tag)
+        repo.commit()
+    except Exception:
+        repo.rollback()
+        raise
+    return {
+        "positions_seen": len(positions), **result,
+        "account": {
+            "account_type": account_type, "currency": currency,
+            "total_value": summary.get("totalValue"),
+            "cash_available": cash.get("availableToTrade"), "cash": balance,
+        },
+    }
+
+
+def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
+           transactions: list[dict], default_book: str, account_type: str) -> dict:
+    """Write one account's records. Does not commit."""
+    counts = dict.fromkeys(_COUNTS, 0)
+    needs_review: list[str] = []
+    conflicts: list[dict] = []
+
+    def holding(ticker: str, name: str | None = None, currency: str | None = None) -> int:
+        hid, created = _ensure_holding(
+            ticker, name=name, currency=currency, default_book=default_book,
+            account_type=account_type)
+        if created:
+            counts["holdings_created"] += 1
+            for other in _API_ACCOUNTS:
+                twin = repo.get_holding_by_ticker(ticker, other)
+                if twin and twin["id"] != hid and _typed_trades(twin["id"]):
+                    needs_review.append(
+                        f"{ticker} is in your Trading 212 {account_type}, and you typed it in "
+                        f"under {other}. If that is the same holding, delete yours")
+        return hid
+
+    broker_shares: dict[int, float] = {}
+    for pos in positions:
+        inst = _as_dict(pos.get("instrument"))
+        ticker = normalize_t212_ticker(inst.get("ticker") or pos.get("ticker"))
+        if not ticker:
+            continue
+        hid = holding(ticker, inst.get("name"),
+                      inst.get("currency") or inst.get("currencyCode"))
+        qty = parse_number(pos.get("quantity"))
+        if qty is not None:
+            broker_shares[hid] = broker_shares.get(hid, 0.0) + qty
+
+    by_holding: dict[int, list[dict]] = defaultdict(list)
+    for raw in orders:
+        try:
+            parsed = _parse_order_item(raw)
+        except NeedsReview as exc:
+            needs_review.append(str(exc))
+            parsed = None
+        if parsed is None:
+            counts["orders_skipped"] += 1
+        else:
+            hid = holding(parsed["ticker"], parsed.get("name"), parsed.get("currency"))
+            by_holding[hid].append(parsed)
+
+    for hid, trades in by_holding.items():
+        conflict = _settle_typed_trades(hid, trades)
+        if conflict:
+            conflicts.append(conflict)
+            counts["orders_skipped"] += len(trades)
+            continue
+        # Chronologically, with BUYs before SELLs on the same date.
+        trades.sort(key=lambda o: (o["trade_date"] or "", 0 if o["side"] == "BUY" else 1,
+                                   o["external_id"]))
+        for o in trades:
+            trade = {
+                "holding_id": hid, "shares": o["shares"],
+                "price_per_share": o["price_per_share"],
+                "price_currency": o["price_currency"], "fx_rate": None, "fees": o["fees"],
+                "note": "Trading 212", "external_id": o["external_id"], "commit": False,
+            }
+            if o["side"] == "BUY":
+                added = repo.insert_purchase_if_new(purchase_date=o["trade_date"], **trade)
+            else:
+                added = repo.insert_sale_if_new(sale_date=o["trade_date"], **trade)
+            if added is None:
+                counts["orders_skipped"] += 1
+            else:
+                counts["purchases_added" if o["side"] == "BUY" else "sales_added"] += 1
+
+    for raw in dividends:
+        parsed = _parse_dividend_item(raw)
+        if parsed is None:
+            counts["dividends_skipped"] += 1
+            continue
+        added = repo.insert_dividend_if_new(
+            holding_id=holding(parsed["ticker"]),
+            pay_date=parsed["pay_date"],
+            amount_per_share=parsed["amount_per_share"],
+            currency=parsed["currency"],
+            source="manual",
+            status="received",
+            shares_at_record=parsed["shares_at_record"],
+            amount_received_gbp=parsed["amount_received_gbp"],
+            note="Trading 212",
+            external_id=parsed["external_id"],
+            commit=False,
+        )
+        counts["dividends_added" if added is not None else "dividends_skipped"] += 1
+
+    # Interest the user typed in stays as it is: the broker's starts after it.
+    typed = [i["paid_date"] for i in repo.list_interest(account_type) if not i["external_id"]]
+    for raw in transactions:
+        try:
+            parsed = _parse_interest_item(raw)
+        except NeedsReview as exc:
+            needs_review.append(str(exc))
+            continue
+        if parsed and (not typed or parsed["paid_date"] > max(typed)):
+            added = repo.add_interest(account_type=account_type, note="Trading 212", **parsed)
+            counts["interest_added"] += added is not None
+
+    held_back = {c["holding_id"] for c in conflicts}
+    return {**counts, "needs_review": needs_review, "conflicts": conflicts,
+            "mismatches": _reconcile({h: n for h, n in broker_shares.items()
+                                      if h not in held_back})}
+
+
+# --------------------------------------------------------------------------- #
+# Trades the user typed in before (or alongside) the sync
+# --------------------------------------------------------------------------- #
+
+# How far a typed trade may be from the broker's record of it.
+_MATCH_DAYS = 3
+_MATCH_SHARES = 0.005
+
+
+def _choice_key(holding_id: int) -> str:
+    return f"t212:trades:{holding_id}"
+
+
+def _typed_trades(holding_id: int) -> list[dict]:
+    """The holding's trades with no broker id, each with its `side`."""
+    return ([{**p, "side": "BUY", "date": p["purchase_date"]}
+             for p in repo.list_purchases(holding_id=holding_id) if not p["external_id"]]
+            + [{**s, "side": "SELL", "date": s["sale_date"]}
+               for s in repo.list_sales(holding_id=holding_id) if not s["external_id"]])
+
+
+def _same_trade(mine: dict, theirs: dict) -> bool:
+    if (mine["side"] != theirs["side"]
+            or abs(mine["shares"] - theirs["shares"]) > max(1e-4, _MATCH_SHARES * theirs["shares"])):
+        return False
+    a, b = parse_date(mine["date"]), parse_date(theirs["trade_date"])
+    return a is None or b is None or abs((a - b).days) <= _MATCH_DAYS
+
+
+def _net_shares(trades: list[dict]) -> float:
+    return round(sum(t["shares"] if t["side"] == "BUY" else -t["shares"] for t in trades), 6)
+
+
+def _settle_typed_trades(holding_id: int, broker: list[dict]) -> dict | None:
+    """Make room for the broker's trades in a holding the user has typed trades for.
+
+    If each typed trade is one of the broker's, it becomes that record, with the
+    broker's figures. If the user has chosen (see `choose_trades`), do that. If
+    neither, return the conflict to show; nothing of the holding is imported."""
+    mine = _typed_trades(holding_id)
+    choice = repo.get_meta(_choice_key(holding_id))
+    if not mine or choice == "both":
+        return None
+    if choice == "broker":
+        repo.set_meta(f"replaced_trades:{holding_id}", json.dumps(mine))  # so it can be undone
+        for t in mine:
+            repo.delete_trade(t["side"], t["id"])
+        repo.delete_meta(_choice_key(holding_id))
+        return None
+    left = [o for o in broker if not repo.trade_external_id_exists(o["external_id"])]
+    pairs = []
+    for t in mine:
+        match = next((o for o in left if _same_trade(t, o)), None)
+        if match is None:
+            break
+        left.remove(match)
+        pairs.append((t, match))
+    if len(pairs) == len(mine):
+        for t, o in pairs:
+            repo.adopt_trade(t["side"], t["id"], o)
+        return None
+    h = repo.get_holding(holding_id) or {}
+    return {
+        "holding_id": holding_id, "ticker": h.get("ticker"),
+        "account_type": h.get("account_type"),
+        "yours": {"trades": len(mine), "shares": _net_shares(mine)},
+        "broker": {"trades": len(broker), "shares": _net_shares(broker)},
+    }
+
+
+def choose_trades(holding_id: int, use: str) -> None:
+    """Settle a conflict at the next sync. "broker": replace the typed trades with
+    Trading 212's. "both": keep them, as shares held somewhere else as well."""
+    if use not in ("broker", "both"):
+        raise ValueError("use must be broker or both")
+    h = repo.get_holding(holding_id) or {}
+    repo.set_meta(_choice_key(holding_id), use)
+    repo.delete_meta(_full_history_key(h.get("account_type") or ""))
+    repo.commit()
+
+
+def _reconcile(broker_shares: dict[int, float]) -> list[dict]:
+    """Holdings whose share count here differs from the broker's. Something is
+    missing or extra: a split, a transfer in, or shares held elsewhere too."""
+    out = []
+    for hid, broker in broker_shares.items():
+        held = (sum(p["shares"] for p in repo.list_purchases(holding_id=hid))
+                - sum(s["shares"] for s in repo.list_sales(holding_id=hid)))
+        if abs(held - broker) > 1e-4:
+            out.append({"ticker": (repo.get_holding(hid) or {}).get("ticker"),
+                        "vigil_shares": round(max(held, 0.0), 6),
+                        "broker_shares": round(broker, 6)})
+    return sorted(out, key=lambda m: m["ticker"] or "")

@@ -1,0 +1,175 @@
+/* The Terminal theme beyond colour: monospaced type, square corners, 1px borders and a
+   CRT backdrop. Loaded last; every rule needs data-theme="terminal" on <html>, so no
+   other theme is touched. Its colours are in themes.css.
+
+   Two rules carry it. Text is pale mint and the neon only marks things (the open tab,
+   the main button, focus, links, lines and bars, one headline figure). And the
+   scanlines sit behind the page, never across text: every block here is opaque.
+   Not wanted: glow, flicker, typing effects, scanlines over content, prompts, cursors. */
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+:root[data-theme="terminal"] {
+  --font: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  scrollbar-width: thin;
+}
+:root[data-theme="terminal"] *:not(.seg) { scrollbar-width: thin; }
+:root[data-theme="terminal"] :is(body, .hero, .topbar, .income-toolbar) { --accent-soft: color-mix(in oklab, var(--accent) 15%, var(--surface)); }
+
+/* ----- CRT backdrop: one fixed layer behind everything ----- */
+:root[data-theme="terminal"] body { background: none; font-size: 15px; line-height: 1.5; word-spacing: 0; font-variant-ligatures: none; }
+:root[data-theme="terminal"] body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    repeating-linear-gradient(#0000 0 2px, #00000073 2px 4px),
+    radial-gradient(85% 75% at 50% 40%, #0f3318, transparent 80%);
+}
+/* Text that sits straight on the page elsewhere gets a ground of its own. */
+:root[data-theme="terminal"] .topbar { border-bottom: 1px solid var(--line); background: var(--surface); }
+:root[data-theme="terminal"] .foot { width: fit-content; margin-inline: auto; padding: 4px 12px; background: var(--surface); }
+:root[data-theme="terminal"] .tab-link-bar .btn { border-color: var(--line); background: var(--surface); }
+:root[data-theme="terminal"] .login-wrap { background: none; }
+
+/* ----- Shape: square, bordered, flat. Only dots stay round. ----- */
+:root[data-theme="terminal"] *:not(.swatch b):not(.msg-status),
+:root[data-theme="terminal"] *:not(.msg-status)::before,
+:root[data-theme="terminal"] *::after { border-radius: 0 !important; }
+:root[data-theme="terminal"] :is(.menu-list, .chart-tip, .modal, .toast, .login-card) { border: 1px solid var(--line); box-shadow: none; }
+:root[data-theme="terminal"] .btn:not(.btn-ghost, .btn-primary, .btn-danger, .cal-receive) { border-color: var(--line); }
+:root[data-theme="terminal"] .seg { border: 1px solid var(--line); background: var(--surface); }
+:root[data-theme="terminal"] .panel-todo { box-shadow: none; }
+:root[data-theme="terminal"] .meter { background: var(--raised); }
+:root[data-theme="terminal"] .meter i { background: var(--ink-2); }
+:root[data-theme="terminal"] :is(.prox-track, .prox-fill) { stroke-linecap: butt; }
+:root[data-theme="terminal"] .icon { stroke-width: 1.7; }
+/* Profit bars: a tint with a bright end, as solid neon would be the loudest thing here. */
+:root[data-theme="terminal"] .pnl-track .is-gain { background: color-mix(in oklab, var(--pos) 38%, var(--surface)); box-shadow: inset -4px 0 0 var(--pos); }
+:root[data-theme="terminal"] .pnl-track .is-loss { background: color-mix(in oklab, var(--neg) 38%, var(--surface)); box-shadow: inset 4px 0 0 var(--neg); }
+
+/* ----- Type: hierarchy from weight, and mint against muted, not from many sizes ----- */
+:root[data-theme="terminal"] :is(h1, h2, h3, strong, .section-title, .picks legend) { font-weight: 650; }
+:root[data-theme="terminal"] :is(.brand h1, .panel-head h2, .section-title, .picks legend) { font-size: 15px; }
+:root[data-theme="terminal"] .modal-head h3 { font-size: 17px; }
+:root[data-theme="terminal"] :is(.card .label, .card .sub2, form label, .cal-date, .concentration-note, .form-error) { font-size: 13px; }
+:root[data-theme="terminal"] .card .value { font-size: 19px; font-weight: 650; letter-spacing: 0; }
+:root[data-theme="terminal"] .card { display: flex; flex-direction: column; }
+:root[data-theme="terminal"] .card .label { margin-bottom: auto; }  /* figures line up when a label wraps */
+:root[data-theme="terminal"] .hero-value { font-weight: 650; letter-spacing: -.03em; }
+:root[data-theme="terminal"] :is(.data-table, .subtable) { font-size: 14px; }
+
+/* ----- Neon marks things; what you read is mint ----- */
+:root[data-theme="terminal"] .pos, :root[data-theme="terminal"] .data-table .beat { color: var(--ink); }
+:root[data-theme="terminal"] .hero-value, :root[data-theme="terminal"] .hero-value .pos { color: var(--accent); }
+:root[data-theme="terminal"] .brand-mark { color: var(--ink); }
+:root[data-theme="terminal"] .news .n-tick { color: var(--ink-2); }
+:root[data-theme="terminal"] .news a:hover { color: var(--accent-text); }
+:root[data-theme="terminal"] .tab-btn.active { background: var(--accent-soft); color: var(--accent-text); }
+:root[data-theme="terminal"] .seg button.active { background: var(--accent-soft); color: var(--ink); }
+:root[data-theme="terminal"] .toast { border-color: var(--ink-2); background: var(--raised); color: var(--ink); }
+:root[data-theme="terminal"] .toast.err { border-color: var(--neg); color: var(--neg); }
+:root[data-theme="terminal"] :is(.ch-fade-a, .ch-fade-b) { stop-opacity: .1; }  /* a flat wash, not a glow */
+:root[data-theme="terminal"] .msg-status::before { animation: none; }
+:root[data-theme="terminal"] .is-empty :is(.label, .value, .sub2) { animation: none; opacity: .8; }
+
+:root[data-theme="terminal"] :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:root[data-theme="terminal"] .pick input:focus-visible ~ .pick-face { outline: 2px solid var(--accent); outline-offset: 5px; }
+:root[data-theme="terminal"] .pick input:checked ~ .pick-face { box-shadow: 0 0 0 2px var(--accent); }
+:root[data-theme="terminal"] ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--ink); }
+
+:root[data-theme="terminal"] ::placeholder { color: var(--ink-2); opacity: 1; }
+:root[data-theme="terminal"] :is(.thumb-studio, .thumb-desk) i:nth-child(2),
+:root[data-theme="terminal"] .thumb-cards i:nth-child(1) { background: color-mix(in oklab, var(--accent) 38%, var(--surface)); }
+
+/* ----- Amber: recording a dividend. The dialog's button is the confirming step. ----- */
+:root[data-theme="terminal"] .cal-receive { border-color: color-mix(in srgb, var(--signature) 45%, transparent); background: transparent; color: var(--signature); }
+:root[data-theme="terminal"] .cal-receive:hover { border-color: var(--signature); background: color-mix(in srgb, var(--signature) 12%, transparent); }
+:root[data-theme="terminal"] :is(.cal-receive:active, form[data-form="dividend-receive"] [type="submit"]) { border-color: var(--signature); background: var(--signature); color: var(--on-signature); }
+:root[data-theme="terminal"] form[data-form="dividend-receive"] [type="submit"]:hover { background: color-mix(in srgb, var(--signature) 88%, white); }
+
+/* ----- Tags: a tint, a border and a small square of the colour, always with the name ----- */
+:root[data-theme="terminal"] :is(.badge, .cal-tag, .alert-pill) {
+  --tag: var(--ink-2);
+  display: inline-flex; align-items: center; gap: 6px; padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--tag) 38%, var(--surface));
+  background: color-mix(in srgb, var(--tag) 13%, var(--surface));
+  color: var(--ink); font-size: 12px; font-weight: 550;
+}
+:root[data-theme="terminal"] :is(.badge, .cal-tag, .alert-pill)::before { content: ""; flex: none; width: 7px; height: 7px; background: var(--tag); }
+:root[data-theme="terminal"] .badge.isa { --tag: var(--c1); }
+:root[data-theme="terminal"] .badge.gia { --tag: var(--c4); }
+:root[data-theme="terminal"] .badge.sipp { --tag: var(--c5); }
+:root[data-theme="terminal"] .badge.swing { --tag: var(--c2); }
+:root[data-theme="terminal"] .badge.dividend { --tag: var(--c6); }
+:root[data-theme="terminal"] .badge.t212 { --tag: var(--c8); }
+:root[data-theme="terminal"] .alert-pill.target_hit { --tag: var(--pos); }
+:root[data-theme="terminal"] .alert-pill.stop_breached { --tag: var(--neg); }
+:root[data-theme="terminal"] :is(.alert-pill.approaching_target, .alert-pill.approaching_stop) { --tag: var(--warn); }
+
+/* ----- Each layout: borders in place of filled fields, and room for wider letters ----- */
+:root[data-theme="terminal"]:is([data-layout="studio"], [data-layout="cards"]) :is(.panel, .cards) { border: 1px solid var(--line); background: var(--surface); }
+:root[data-theme="terminal"][data-layout="studio"] .hero { border: 1px solid var(--line); }
+:root[data-theme="terminal"][data-layout="studio"] { --hero-size: clamp(34px, 4vw, 50px); }
+:root[data-theme="terminal"][data-layout="cards"] { --hero-size: clamp(36px, 5.4vw, 68px); }
+:root[data-theme="terminal"][data-layout="cards"] .hero { border-bottom: 1px solid var(--line); }
+:root[data-theme="terminal"][data-layout="cards"] .cards { column-gap: 24px; padding: 18px var(--pad); }
+:root[data-theme="terminal"][data-layout="classic"] { --hero-size: 32px; }
+:root[data-theme="terminal"][data-layout="desk"] { --hero-size: 26px; }
+:root[data-theme="terminal"][data-layout="desk"] body { font-size: 13px; line-height: 1.4; }
+:root[data-theme="terminal"][data-layout="desk"] :is(.data-table, .subtable) { font-size: 13px; }
+:root[data-theme="terminal"][data-layout="desk"] .cards { background: var(--surface); }
+:root[data-theme="terminal"][data-layout="desk"] .card .value { font-size: 16px; }
+/* Holdings as cards: the border moves to each card, and their heading gets a bar. */
+:root[data-theme="terminal"][data-rows="cards"] .panel:has(> .table-wrap > .holdings) { border: 0; background: transparent; }
+:root[data-theme="terminal"][data-rows="cards"] .holdings tr { border: 1px solid var(--line); }
+:root[data-theme="terminal"][data-rows="cards"] .panel:has(> .table-wrap > .holdings) .panel-head { margin-bottom: var(--gap); padding: 9px var(--pad); border: 1px solid var(--line); background: var(--surface); }
+:root[data-theme="terminal"][data-rows="table"] .holdings :is(th, td):not(:first-child, :last-child) { padding-inline: 7px; }
+:root[data-theme="terminal"][data-rows="table"] .ticker-cell .co { max-width: 150px; }
+:root[data-theme="terminal"][data-rows="table"] .holdings .spark { width: 72px; }
+:root[data-theme="terminal"][data-rows="table"] .holdings .spark-svg { width: 58px; }
+:root[data-theme="terminal"][data-rows="table"]:not([data-layout="desk"]) .cell-prox { min-width: 170px; white-space: normal; }
+:root[data-theme="terminal"] .pnl-row { grid-template-columns: 84px minmax(0, 1fr) 124px; }
+:root[data-theme="terminal"] .news li { grid-template-columns: 70px minmax(0, 1fr); }
+:root[data-theme="terminal"] .cal-date { width: 64px; }
+@media (min-width: 1240px) {
+  :root[data-theme="terminal"][data-layout="studio"] body { grid-template-columns: 256px minmax(0, 1fr); }
+  :root[data-theme="terminal"][data-layout="studio"] .topbar { border: 0; border-right: 1px solid var(--line); }
+  :root[data-theme="terminal"][data-layout="studio"] .topbar .btn:not(.btn-primary) { border-color: transparent; }
+  :root[data-theme="terminal"][data-layout="studio"] .container { padding-left: 24px; }
+}
+/* Where the holdings table would slide under its own buttons, the trend line goes. */
+@media (min-width: 1240px) and (max-width: 1339px) {
+  :root[data-theme="terminal"][data-layout="studio"] #holdings-table :is(th:nth-child(5), .spark) { display: none; }
+}
+@media (max-width: 1439px) {
+  :root[data-theme="terminal"][data-layout="desk"] #holdings-table :is(th:nth-child(5), .spark) { display: none; }
+  :root[data-theme="terminal"][data-layout="desk"] #holdings-table :is(th, td):not(:first-child, :last-child) { padding-inline: 5px; }
+}
+@media (min-width: 1280px) and (max-width: 1439px) {
+  :root[data-theme="terminal"][data-layout="desk"] #tab-dividend:not([hidden]) { grid-template-columns: minmax(0, 1fr) 300px; }
+}
+@media (min-width: 761px) and (max-width: 980px) {
+  :root[data-theme="terminal"] .topbar :is(.tab-count, .status-fx) { display: none; }
+  :root[data-theme="terminal"] .topbar .btn-primary .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
+/* Two rows of three figures where six across would wrap every label. */
+@media (min-width: 761px) and (max-width: 1759px) {
+  :root[data-theme="terminal"][data-layout="studio"] #summary-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 761px) and (max-width: 1439px) {
+  :root[data-theme="terminal"]:is([data-layout="cards"], [data-layout="classic"], [data-layout="desk"]) #summary-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 1599px) {
+  :root[data-theme="terminal"]:is([data-layout="cards"], [data-layout="desk"]) .status-fx { display: none; }
+  :root[data-theme="terminal"][data-layout="desk"] #holdings-table .co { display: none; }
+}
+@media (min-width: 761px) and (max-width: 1399px) {
+  :root[data-theme="terminal"][data-layout="cards"] #refresh-btn .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
+@media (max-width: 760px) {
+  :root[data-theme="terminal"] #unconfirmed-list .cal-main { flex: 1 1 0; }
+}

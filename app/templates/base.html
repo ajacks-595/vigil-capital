@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en" data-layout="{{ ui.layout }}" data-theme="{{ 'midnight' if ui.theme == 'auto' else ui.theme }}" data-theme-choice="{{ ui.theme }}" data-rows="table">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1017">
+  <meta name="description" content="Self-hosted portfolio and dividend tracker">
+  <title>{% block title %}Vigil Capital{% endblock %}</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23133a75'/><path d='M7 10l6.5 13L21 12' fill='none' stroke='white' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/><circle cx='23.6' cy='8.6' r='2.6' fill='%23a9cdff'/></svg>">
+  {# Not deferred: it settles the theme and row style before anything is drawn. #}
+  <script src="{{ url_for('static', filename='js/boot.js') }}"></script>
+  <link rel="preload" href="{{ url_for('static', filename='fonts/jetbrains-mono.woff2' if ui.theme == 'terminal' else 'fonts/archivo.woff2') }}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/themes.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/layouts.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/terminal.css') }}">
+</head>
+<body data-base-currency="{{ base_currency }}" data-t212-configured="{{ 'true' if t212_configured else 'false' }}">
+  {% from "_icons.html" import sprite %}{{ sprite() }}
+  {% block body %}{% endblock %}
+  {% block scripts %}{% endblock %}
+</body>
+</html>

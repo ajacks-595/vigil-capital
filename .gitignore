@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# App data (SQLite dev DB + WAL/SHM sidecars)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db.*.lock
+
+# Repo review artifacts (per global tooling)
+.repo-review/
+
+# Notes about your own setup
+CLAUDE.local.md
+
+# Env / local
+.env
+.env.local
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
