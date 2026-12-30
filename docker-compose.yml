@@ -12,7 +12,7 @@ services:
       HOST: "0.0.0.0"
       DB_PATH: "/data/dashboard.db"
       BASE_CURRENCY: "${BASE_CURRENCY:-GBP}"
-      SECRET_KEY: "${SECRET_KEY:-vigil-dev-key-change-me}"
+      SECRET_KEY: "${SECRET_KEY:-}"  # empty: a random one is made and kept in /data
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       GUNICORN_WORKERS: "${GUNICORN_WORKERS:-2}"
       # Signing in is always required (see README "Security"). With neither of these
@@ -43,11 +43,10 @@ services:
       OLLAMA_MODEL: "${OLLAMA_MODEL:-}"
       # Background alert/snapshot checks, in minutes (0 = off)
       CHECK_INTERVAL_MINUTES: "${CHECK_INTERVAL_MINUTES:-15}"
-    # Use public DNS directly — yfinance needs fc.yahoo.com, which
-    # ad-blocking DNS such as AdGuard often blocks.
-    dns:
-      - 1.1.1.1
-      - 8.8.8.8
+    # No prices? Yahoo needs fc.yahoo.com, which ad-blocking DNS such as AdGuard or Pi-hole
+    # often blocks. Allow that name there, or use public DNS here. Public DNS can't find
+    # names on your own network, such as an Ollama server's.
+    # dns: [1.1.1.1, 8.8.8.8]
     volumes:
       # Named volume: SQLite data survives `docker compose down` + rebuilds.
       - vigil-data:/data
@@ -61,7 +60,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-      - /home/appuser:uid=10001,gid=999,mode=0700
+      - /home/appuser:uid=10001,gid=10001,mode=0700
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
     mem_limit: 768m

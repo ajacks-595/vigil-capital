@@ -30,7 +30,8 @@ COPY . .
 # Non-root user; pre-create the data dir so a freshly-created named volume
 # inherits its ownership. The entrypoint re-asserts ownership at runtime to
 # survive ownership drift (restores, UID changes).
-RUN useradd --system --create-home --uid 10001 appuser \
+RUN groupadd --gid 10001 appuser \
+    && useradd --create-home --uid 10001 --gid 10001 --shell /usr/sbin/nologin appuser \
     && mkdir -p /data \
     && chown -R appuser:appuser /app /data \
     && chmod +x /app/docker-entrypoint.sh

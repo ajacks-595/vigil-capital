@@ -1,8 +1,17 @@
 # Vigil Capital
 
+[![CI](https://github.com/ajacks-595/vigil-capital/actions/workflows/ci.yml/badge.svg)](https://github.com/ajacks-595/vigil-capital/actions/workflows/ci.yml)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](Dockerfile)
+
 A self-hosted dashboard for your shares and dividends: what they're worth, what they
-pay, and what you've actually made. It counts in pounds, handles US and UK shares, and is
-made for one UK investor running it on a home server.
+pay, and what you've actually made. It's made for one UK investor with a home server.
+
+- **Counts in pounds.** US, UK and European shares, with the currency gain or loss included.
+- **Knows the UK rules.** HMRC share matching, tax years and allowances, and US tax taken
+  from dividends.
+- **Keeps to itself.** One container and one SQLite file. No tracking, and the page loads
+  nothing from other sites.
 
 ![The Dividends tab: value, chart and holdings](docs/screenshots/dividends.png)
 
@@ -29,47 +38,43 @@ made for one UK investor running it on a home server.
   them can get a figure wrong, so check before you act on an answer.
 - Both are off until you add a key.
 
-> Architecture, data model, and API contract live in **[CLAUDE.md](CLAUDE.md)**.
-
 ## Features
-- **Three-tab portfolio layout:** **Short-Term / Swing** (default tab) with its own totals and active positions (`days_held` highlighting ≥14d holdings and target/stop proximity indicators); **Dividends** tab with the income calendar, yield vs. mortgage/ISA benchmarks, allocation donut, UK tax year summary, and news; **Money Made** tab showing profit from selling stocks + dividend income across timeframes (`This month`, `30d`, `90d`, `This year`, `Tax year`, `12m`, `All`), a side-by-side **Profit by period** comparison table, a **Monthly / Yearly breakdown**, cumulative chart, per-ticker breakdown, closed-trades ledger, and received-dividends ledger.
-- Holdings with multiple purchase tranches → weighted-average cost (in GBP).
-- Live prices + automatic GBP/USD conversion.
-- Per-holding **price gain/loss** *and* **total return** (price + dividends) in £ and %.
-- **Realised profit over time** — chronological cumulative chart, period comparison table, and monthly/yearly breakdown of realised stock gains, received dividends, and total return, filterable by book (`swing`, `dividend`, `all`) and timeframe (`month`, `30d`, `90d`, `ytd`, `tax_year`, `1y`, `all`).
-- **Optional read-only Trading 212 sync** — positions, filled orders, dividends, cash and interest from your Invest and Stocks ISA accounts (the API doesn't cover the SIPP or Cash ISA). Connect them under **Settings → Connections**, then use `⇄ Sync T212` or `⟳ Refresh`.
-- Dividend schedule (ex/pay dates, frequency), **projected income**, and
-  **received-income tracking** (30d / 12m / all-time) with manual correction.
-- **Upcoming dividend calendar** across all holdings, date-ordered, plus a
-  **Dividends to confirm** list of past payments you haven't recorded yet, each
-  with an estimated amount.
-- **Target-sell / stop-loss** monitoring with "approaching" and "breached" flags.
-- **Background checks** every 15 minutes on weekdays: alerts and the daily value
-  point don't depend on the page being open (`CHECK_INTERVAL_MINUTES`, `0` = off).
-- **Yield on cost / on value** vs configurable benchmarks (mortgage, ISA).
-- **Allocation** table + donut chart.
-- **Income after US tax:** US dividends show what reaches you, after the 15% taken at
-  source (30% without a W-8BEN, none in a SIPP). Set another rate per holding.
-- **Accounts and cash:** Invest, Stocks ISA, SIPP and Cash ISA, with cash balances and
-  interest counted in Money made. The same share can be in more than one.
-- **AI review (optional, experimental):** ask Claude, Gemini, Proton Lumo or a model on your own Ollama
-  server about your holdings, trends and risks, and choose per chat. It reads a snapshot
-  and can't change anything. Connect them under **Settings → Connections**; all but
-  Ollama charge per question.
-- **Four layouts and seven themes**, chosen under **Appearance** and saved for every
-  device: Studio, Cards, Desk (dense) or Classic, in Midnight, Evergreen, Carbon,
-  Dusk, Terminal, Daylight or Broadsheet, or matching your device's light/dark setting.
-- Per-ticker **news feed** (Yahoo Finance RSS), auto-refreshed.
-- **Disposals** with UK share matching (same-day, 30-day "bed & breakfast",
-  then Section 104 pool), realised gains, XIRR, and a UK tax-year estimate
-  (GIA holdings only — ISA is tax-free).
-- **CSV export** of holdings, dividends and sales; full JSON **backup/restore**.
-- All data in **SQLite on a named Docker volume** — survives rebuilds.
-- 15–30 min caching of all external calls; **manual refresh** forces a re-fetch.
+
+**Holdings and trades**
+- Two books, **Swing** and **Dividends**, each with its own tab, totals and allocation.
+- Several purchases per holding, with average cost, fees and exchange rates. Edit any of them later.
+- Price gain and total return (price plus dividends) in £ and %, and the yearly rate (XIRR).
+- Targets and stop-losses, with alerts to Mattermost or Discord. Prices are checked in the
+  background, so the page needn't be open.
+
+**Dividends**
+- Expected income, and yield on cost and on value beside your mortgage and savings rates.
+- A calendar of coming payments, and a list of past ones to confirm.
+- US dividends shown after the 15% taken at source (30% without a W-8BEN, none in a SIPP).
+
+**Money made and UK tax**
+- Profit from sales, dividends and interest by month, tax year or any period, with every closed trade.
+- Same-day, 30-day and Section 104 share matching.
+- A tax-year estimate for shares outside an ISA or SIPP.
+
+**Accounts and Trading 212**
+- Invest, Stocks ISA, SIPP and Cash ISA, with cash and interest. A share can be in more than one.
+- Optional read-only Trading 212 sync for Invest and Stocks ISA: trades, dividends, cash and
+  interest. Its API doesn't cover the SIPP or Cash ISA.
+
+**AI review (optional, experimental)**
+- Ask Claude, Gemini, Proton Lumo or a model on your own Ollama server about your holdings.
+  It reads a snapshot and can't change anything. All but Ollama charge per question.
+
+**Looks and data**
+- Four layouts and seven themes, light and dark, and a phone view.
+- News for your tickers, CSV exports, and a full backup you can restore.
 
 ## Quick start (Docker — recommended)
 
 ```bash
+git clone https://github.com/ajacks-595/vigil-capital.git
+cd vigil-capital
 cp .env.example .env          # optional: tweak PORT, benchmarks, etc.
 docker compose up -d --build
 ```
@@ -84,8 +89,8 @@ nothing else on the page works, and whoever opens it first chooses it.
 - Health endpoint: `GET /api/health` (used by the compose healthcheck).
 
 ### Backup / restore
-**⚙ Settings → Download backup** saves a JSON file with every holding,
-purchase, sale, dividend, setting and snapshot. **Restore** replaces all data
+**Settings → Download backup** saves a JSON file with every holding,
+purchase, sale, dividend, cash balance, setting and snapshot. **Restore** replaces all data
 from such a file. It's atomic: an invalid file is rejected and nothing changes.
 Keep a copy somewhere other than the Docker host, because the volume is the
 only other copy of your data.
@@ -107,7 +112,7 @@ The SQLite DB and CSV exports also work as a backup:
 ```bash
 # Copy the live DB out of the volume
 docker compose cp vigil:/data/dashboard.db ./backup-dashboard.db
-# Or use the in-app CSV exports: Export ▾ → Holdings CSV / Dividends CSV
+# Or use Export on the page: Holdings, Dividends or Sales CSV
 ```
 
 To restore, copy a `dashboard.db` back into the volume and restart. The
@@ -116,7 +121,7 @@ start, so a file restored as root is fixed automatically — no manual `chown`.
 
 ## Local development (no Docker)
 
-Requires Python 3.12+. yfinance needs outbound internet.
+Needs Python 3.12 or newer (the image uses 3.15) and an internet connection for prices.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
@@ -128,23 +133,31 @@ python wsgi.py                 # http://localhost:8765
 The dev DB is created at `./data/dashboard.db` (gitignored).
 
 ## Using it
-1. **+ Add holding** — enter a ticker (e.g. `NVDA`, `MAIN`, `ARCC`), pick the **Book** (`Short-Term / Swing` or `Dividends`), and optionally an opening tranche. Enter the price per share **in £** (what you actually paid); use USD only if you know the dollar price and FX rate.
-2. **Manage** (per row) — switch book, add/remove tranches, record sales, set
-   target/stop-loss, and record dividends actually received (enter the real £
-   amount for accuracy). Trades need a date (it defaults to today): share
-   matching is chronological, and a sale for more shares than you held is
-   rejected.
-3. **⚙ Settings** — benchmark rates, alert band %, and cache intervals.
-4. **⚙ Settings → Connections** *(optional)* — add your Trading 212 and AI keys. Each is checked, then kept in a file on your server that only Vigil can read. It's never shown again and isn't in your backups, so add your keys again if you move to a new server. You can set them in `.env` instead: see `.env.example`.
-5. **⇄ Sync T212** *(optional)* — appears once Trading 212 is connected. Runs a read-only idempotent sync. New tickers go in the Swing book unless `T212_DEFAULT_BOOK=dividend`. GBP accounts only. Trades you typed that don't match Trading 212's are never doubled: the app asks which to use. Share splits aren't imported: the app lists them, and any share count that differs from the broker's, after the sync.
-6. **⟳ Refresh** — runs Trading 212 sync (if connected) and forces a live yfinance re-fetch (otherwise market data is cached ~20 min).
+1. **Add holding:** enter a ticker as Yahoo writes it (`NVDA`, `MAIN`, or `LGEN.L` for
+   London), pick the book and account, and add your first purchase if you like. Enter the
+   price you paid: in pounds, in pence, or in dollars with the exchange rate.
+2. **Manage** (on each holding): add, edit or remove purchases, sales and dividends, and set a
+   target or stop-loss. Trades need a date, because UK share matching goes by date, and you
+   can't sell more than you held that day.
+3. **Settings:** the rates to compare with, alerts, how often prices are fetched, and backups.
+4. **Settings → Connections** *(optional)*: your Trading 212 and AI keys. Each is checked, then
+   kept in a file on your server that only Vigil can read. It's never shown again and isn't in
+   your backups, so add your keys again if you move to a new server. You can set them in
+   `.env` instead: see `.env.example`.
+5. **Sync T212** appears once Trading 212 is connected. New tickers go in the Swing book unless
+   `T212_DEFAULT_BOOK=dividend`. Only accounts in pounds work. If trades you typed in don't
+   match Trading 212's, Vigil asks which to use, so nothing is counted twice.
+6. **Refresh** fetches new prices now, and syncs Trading 212 if it's connected. Otherwise prices
+   are up to 20 minutes old.
 
-## Currency & return model (important)
-Home currency is GBP. A UK investor's return legitimately includes FX movement,
-so we do **not** strip it out: cost basis is the GBP you paid, current value uses
-the live FX rate, and the difference (price + FX) is the reported gain. Targets,
-stop-losses, and the quoted price are shown in **USD** (the number you watch).
-Full detail in [CLAUDE.md §3](CLAUDE.md).
+## How it counts
+Everything is in pounds. Your return includes the change in the exchange rate, because that's
+what you gained or lost: cost is what you paid in pounds on the day, and value uses today's
+rate. Share prices, targets and stop-losses stay in the currency the share trades in: dollars,
+pence or euros.
+
+[CLAUDE.md](CLAUDE.md) is the full technical reference: the data model, the API and every rule
+behind the figures. It has that name because AI coding tools read it too.
 
 ## Tests
 
@@ -202,7 +215,12 @@ If you open the app by a name or over HTTPS, also set:
 ALLOWED_HOSTS=vigil-capital.example.com   # the hostname you browse to
 COOKIE_SECURE=true                        # when served over HTTPS
 PROXY_FIX_HOPS=1                          # when behind one reverse proxy/tunnel
+ALLOWED_CLIENTS=172.18.0.5                # that proxy's address
 ```
+
+Without `ALLOWED_CLIENTS`, anyone who can reach the port could make up the address and host a
+proxy passes on. Vigil then ignores them, so wrong passwords from everyone behind the proxy
+count together.
 
 Then run `docker compose up -d`. `/api/health` stays open for the container healthcheck.
 
@@ -213,7 +231,11 @@ connecting address, so a forged `X-Forwarded-For` header can't get around it.
 
 For an internet-facing deployment, an access layer in front of the app (for
 example Cloudflare Access) is still recommended as defence in depth. Details
-are in [CLAUDE.md §12](CLAUDE.md).
+are in [CLAUDE.md §12](CLAUDE.md). To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## No prices?
+Ad-blocking DNS such as AdGuard or Pi-hole often blocks `fc.yahoo.com`, which Yahoo's prices
+need. Allow it there, or uncomment the `dns` line in `docker-compose.yml`.
 
 ## Licence
 [MIT](LICENSE). The bundled fonts, Archivo and JetBrains Mono, are under the SIL Open Font

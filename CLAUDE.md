@@ -1,9 +1,8 @@
 # Vigil Capital — Self-Hosted Stock & Dividend Dashboard
 
-A single-user, LAN-only personal finance dashboard for tracking a small,
-concentrated portfolio (5–10 holdings) of mostly dividend-paying US BDCs plus a
-couple of higher-volatility growth positions. Home currency is **GBP**; holdings
-are US stocks quoted in **USD** and bought in GBP.
+A single-user, self-hosted personal finance dashboard for one UK investor: shares and funds
+from the US, UK and Europe, in several accounts, from a few holdings to a few hundred. Home
+currency is **GBP**, whatever currency a share trades in.
 
 > This file is the architectural contract. Every module conforms to the data
 > model, currency conventions, and API contract defined here. Read it before
@@ -14,8 +13,7 @@ are US stocks quoted in **USD** and bought in GBP.
 ## 1. Goals & non-goals
 
 **Goals**
-- Three-tab dashboard (**Short-Term / Swing** default landing tab,
-  **Dividends** book tab, and **Money Made** realised-income tab) with
+- Four tabs (**Swing**, the default; **Dividends**; **Money made**; **Ask**) with
   per-holding `book` classification (`'swing'` or `'dividend'`).
 - Track holdings with multiple purchase tranches and weighted-average cost.
 - Show price gain/loss **and** total return (price + dividends) in £ and %.
@@ -366,6 +364,7 @@ alert band 0–100.
   ```
   data: {
     book_counts: { swing, dividend },
+    in_two_accounts: [ticker],   // in any book: the page names their account
     summary: {
       total_value_gbp, total_cost_gbp,
       total_invested_gbp,      // sum of all purchase costs (return-% denominator)
@@ -382,7 +381,7 @@ alert band 0–100.
       fx_gbp_per_usd, fx_stale, prices_stale,
       fx_fallback,             // true when the hard-coded FX rate was used
       values_incomplete, unpriced_tickers,   // price-gain/return cover only priced holdings
-      concentration_warnings,   // [{ type:'holding'|'sector', label, pct }] (§ thresholds 25/40%)
+      concentration_warnings,   // [{ type:'holding'|'sector', label, pct }] (§ thresholds 25/40%; a ticker's accounts are added up)
       as_of
     },
     holdings: [ {
@@ -434,7 +433,7 @@ alert band 0–100.
      cost_gbp, proceeds_gbp, realised_pnl_gbp, realised_pnl_pct, holding_days }],
      received_dividends: [{ dividend_id, holding_id, ticker, book, ex_date,
      pay_date, date, shares, amount_gbp, source, note }] }`.
-- `GET /api/allocation?book=all|swing|dividend` — `[{ ticker, value_gbp, pct }]` (also inside portfolio).
+- `GET /api/allocation?book=all|swing|dividend` — `[{ ticker, account_type, value_gbp, pct }]` (also inside portfolio).
 - `GET /api/snapshots?days=365` — value-over-time series (oldest→newest):
   `[{ date, total_value_gbp, total_cost_gbp, price_gain_gbp, total_return_gbp,
       income_all_time_gbp }]`. `days=0` returns all history.
@@ -487,12 +486,14 @@ alert band 0–100.
 - `POST /api/restore` — **replace all** user data from a backup JSON (atomic;
   table/column names whitelisted against the schema; values type-checked per
   column; tickers validated; rejected with 400 and nothing changed if any row
-  references a missing holding). Missing default settings are re-seeded.
-  Clears market caches after.
+  references a missing holding). Settings are checked as `PUT /api/settings` checks them;
+  unusable ones get their defaults and are named in `settings_reset`. Clears market
+  caches after.
 - `POST /api/notify/test` — send a test message to the configured webhook.
   Alerts (target hit / stop breached) are queued on portfolio load and delivered
-  on a background thread, deduped per (ticker, state) for 24h; a failed delivery
-  is retried no sooner than 15 min later (`services/notify.py`).
+  on a background thread, deduped per (holding, state) for 24h; a failed delivery
+  is retried no sooner than 15 min later (`services/notify.py`). Private addresses are
+  allowed, link-local ones (cloud metadata) never.
 - `GET|POST /setup` — create the password; works only while there isn't one (§12).
 - `GET|POST /login`, `POST /logout`.
 
@@ -544,14 +545,16 @@ alert band 0–100.
   figures without extra FX conversion. Protected by CSRF & login middleware.
   - One transaction per account: a failed sync changes nothing. After the first full import
     only new pages are read. A history too long for the rate limit (20 requests/min)
-    is fetched over several syncs, resuming where it stopped.
+    is fetched over several syncs, resuming where it stopped; a finished history is kept
+    too while a later one is cut off.
   - GBP accounts only. Two accounts, two keys, and `conflicts`: see §8b.
   - A dividend you already confirmed is adopted, not added: same holding, similar amount,
-    and either paid within 7 days of your date or gone ex in the 60 days before. ("Received"
+    and either paid within 7 days of your date or gone ex in the 60 days before (40 for a
+    monthly payer, which goes ex again sooner). ("Received"
     often stores only the ex-date.) The broker's date and figure replace yours (kept in
     `note`). Each sync also joins pairs that an earlier version stored twice.
   - `needs_review` lists records not imported (splits and other corporate actions,
-    unexpected currencies); `mismatches` lists share counts that differ from the
+    unexpected currencies, tickers it can't name); `mismatches` lists share counts that differ from the
     broker's. The UI shows both after a sync.
 - `PUT /api/settings` — update benchmark rates, thresholds, cache minutes.
 
@@ -704,7 +707,7 @@ Adding a service: a module with the parts listed in `ai_providers/base.py`, one 
 
 - **`_PRICES`** in each module is for the "About $0.04" beside an answer. Update it with
   the models.
-- **`ai_providers/http.py`** reads the reply on a thread, so a model that is silent for
+- **`ai_providers/http.py`** reads the reply on a thread (`with_pings` for Anthropic's library), so a model that is silent for
   minutes still gives the page a ping every 10 s (Cloudflare closes a quiet connection),
   and closing the page shuts the socket, which is what makes Ollama stop working.
 - **Gemini:** `store: false`, or Google keeps the chat for 55 days; so every earlier step
@@ -746,7 +749,8 @@ Settings, the Ask tab's setup text, and Accounts and cash.
 - **Trading 212:** `t212.try_key` tries the real server, then the practice one, and keeps
   which. The API doesn't say which account a key is for, and swapping the two would count
   every share twice, so its holdings are compared with those here (`looks_like`; the user
-  decides), and the same account can't be connected twice (a hash of its number is kept).
+  decides), and the same account can't be connected twice (a hash of its number is kept;
+  a sync compares the numbers too, which covers keys set in the environment).
 
 ---
 
@@ -757,6 +761,7 @@ vigil-capital/
 ├── CLAUDE.md                 # this file (the contract)
 ├── README.md                 # run/deploy instructions
 ├── LICENSE                   # MIT
+├── SECURITY.md               # how to report a problem
 ├── docs/screenshots/         # README pictures, invented sample data
 ├── requirements.txt
 ├── Dockerfile
@@ -835,6 +840,7 @@ vigil-capital/
 │   ├── test_accounts_and_tax.py # US tax, accounts, interest, two-account sync
 │   ├── test_ai.py            # what the AI is sent, that it can't write, failures (Claude)
 │   ├── test_ai_providers.py  # the same for Gemini, Lumo and Ollama, against stand-ins
+│   ├── test_code_review.py   # regressions from the outside review of 2026-12-30
 │   ├── test_sign_in.py       # that no route works without signing in
 │   ├── test_connections.py   # keys: tried first, never sent back, swapped accounts
 │   ├── test_appearance.py    # layouts/themes: saving, fallback, readable colours
@@ -870,7 +876,7 @@ The Trading 212 and AI keys here are the alternative to the Connections panel (�
 | `AUTH_PROXY_HEADER` | (empty)      | the header a sign-in proxy adds for a signed-in user, used instead of a password; needs `ALLOWED_CLIENTS` |
 | `ALLOWED_HOSTS` | (empty)          | extra Host names, comma-separated (`.x.com` = subdomains, `*` = any); IPs + localhost always allowed |
 | `COOKIE_SECURE` | `false`          | `true` when served over HTTPS: Secure cookie + HSTS |
-| `PROXY_FIX_HOPS` | `0`             | trusted reverse proxies for `X-Forwarded-*` (login lockout per client IP) |
+| `PROXY_FIX_HOPS` | `0`             | reverse proxies in front, for `X-Forwarded-*`; set `ALLOWED_CLIENTS` with it (§12) |
 | `ALLOWED_CLIENTS` | (empty)        | client IPs/CIDRs allowed to connect, comma-separated; empty = any. Checked against the direct TCP peer (never `X-Forwarded-For`); loopback always allowed; `/api/health` exempt |
 | `T212_API_KEY` | (empty)           | optional Trading 212 API key (leave unset for zero-config manual mode) |
 | `T212_API_SECRET` | (empty)        | optional Trading 212 API secret                                      |
@@ -894,7 +900,7 @@ The Trading 212 and AI keys here are the alternative to the Connections panel (�
 - `Dockerfile`: `python:3.15-slim` **pinned by multi-arch digest** (amd64 +
   arm64), install `requirements.txt`, copy app,
   `EXPOSE 8765`. A root entrypoint (`docker-entrypoint.sh`) re-asserts `/data`
-  ownership then drops to the non-root `appuser` (uid 10001) via `gosu` before
+  ownership then drops to the non-root `appuser` (uid and gid 10001) via `gosu` before
   launching gunicorn binding `0.0.0.0:$PORT`. `init_db()` (in the app factory)
   ensures the schema exists per worker. Test/dev deps live in
   `requirements-dev.txt` and are **not** baked into the image.
@@ -902,8 +908,9 @@ The Trading 212 and AI keys here are the alternative to the Connections panel (�
   `ports: "8765:8765"`, `restart: unless-stopped`, env from `.env`/defaults,
   healthcheck hitting `/api/health` (always public), `no-new-privileges`, read-only
   root filesystem, only the capabilities the entrypoint needs,
-  768 MB / 1.5 CPU limits, and `dns: [1.1.1.1, 8.8.8.8]` (ad-blocking
-  DNS such as AdGuard often blocks `fc.yahoo.com`, which yfinance needs).
+  768 MB / 1.5 CPU limits. A commented-out `dns` line is there for networks whose
+  ad-blocking DNS blocks `fc.yahoo.com`; on by default it would hide local names such as
+  an Ollama server's.
 - `.github/dependabot.yml` opens weekly PRs for the base-image digest, pip
   requirements and (monthly) the SHA-pinned GitHub Actions; CI runs on each.
 
@@ -924,6 +931,8 @@ Implemented in `app/security.py`, run before every request:
   get 403 on everything except `/api/health`. Uses the direct peer address
   (the pre-ProxyFix `REMOTE_ADDR`), so a forged `X-Forwarded-For` can't satisfy
   it. A malformed entry fails startup.
+- **Forwarded headers** (`PROXY_FIX_HOPS`): the client address and host a proxy passes on
+  count only when `ALLOWED_CLIENTS` is set, as otherwise anyone could send them.
 - **Sign-in, always on.** There is no setting that serves the app without it; don't add
   one, for tests or development either. One of:
   - **A password.** Without `AUTH_PASSWORD_HASH`, every page leads to `/setup`, where the
@@ -933,7 +942,8 @@ Implemented in `app/security.py`, run before every request:
     never "no password yet". `python -m app.security reset-password` removes it.
     Session cookie `vigil_session`: HttpOnly, SameSite=Lax, Secure when `COOKIE_SECURE`;
     30 days; bound to the hash, so a new password logs everyone out. 5 failed logins per
-    client → 15 min lockout (429).
+    client → 15 min lockout (429). An attempt is counted before the password is checked
+    (`cache.claim_attempt`), so guesses sent together all count.
   - **A sign-in proxy.** `AUTH_PROXY_HEADER` names the header it adds; a request without
     it gets 401. Startup fails unless `ALLOWED_CLIENTS` limits who can connect, because
     anyone else could send the header.
@@ -980,7 +990,8 @@ Implemented in `app/security.py`, run before every request:
 ## Project-specific repo review additions
 
 Test patterns added after repo reviews for bug classes that had no dedicated
-test. Each repo review should exercise these.
+test. Each repo review should exercise these. The review folders and probe scripts named
+here are on the maintainer's machine, not in the repository.
 
 **2026-10-03** (review `.repo-review/2026-10-03T08-31-11Z/`)
 - **Undated or out-of-order ledger events.** Assert that a sale with
@@ -1041,3 +1052,18 @@ test. Each repo review should exercise these.
 - *Status:* implemented in `tests/test_review_2026_12.py`, `tests/test_market.py`,
   `tests/test_scheduler.py` and `tests/test_t212_review.py`. The overlapping-UI-action checks are browser
   scripts, `probes/ui.py` in the review folder, and don't run in CI.
+
+**2026-12-30** (first real sync, and an outside code review)
+- **Records typed the way the page stores them.** Confirm a dividend from the calendar
+  (ex-date only), then sync the broker's payment, and assert one row. Rationale: the test
+  data had pay dates, which the "Received" button often doesn't store.
+- **Attempts at the same moment.** Send more wrong passwords in parallel than the lockout
+  allows and assert only that many are checked. Rationale: a count that is read, then
+  written after a slow check, misses all the ones in between.
+- **What can't be parsed is reported.** Feed an unnameable ticker through positions, orders
+  and dividends and assert each is in `needs_review`. Rationale: `None` was skipped silently.
+- **One company in two accounts.** Assert warnings add its accounts up, and that every list
+  names the account.
+- **Edits recompute what creation computes.** Change the date and currency of a USD trade
+  and assert the exchange rate follows.
+- *Status:* implemented in `tests/test_t212_review.py` and `tests/test_code_review.py`.
