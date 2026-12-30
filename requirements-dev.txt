@@ -2,7 +2,7 @@
 #   pip install -r requirements-dev.txt
 -r requirements.txt
 
-pytest>=8.0,<9
+pytest>=9.2.0,<10
 # Linters are pinned: a new release must not turn CI red by itself.
-ruff==0.16.10
+ruff==0.17.8
 pyright==1.1.414

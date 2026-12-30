@@ -4,9 +4,9 @@
 # deliberately to absorb patch updates.
 
 Flask>=3.1.3,<4.0
-gunicorn>=23.0,<27.0
+gunicorn>=27.0.1,<28.0
 # yfinance 1.x: Yahoo-side breakages are only fixed on this line.
-yfinance>=1.8.0,<2.0
+yfinance>=1.9.0,<2.0
 requests>=2.34.2,<3   # >=2.32.4: CVE-2024-35195, CVE-2024-47081
 # Hardened XML parsing for the RSS news feed (blocks entity-expansion attacks).
 defusedxml>=0.7.1,<0.8
@@ -16,5 +16,5 @@ anthropic>=2.25,<3
 
 # yfinance pulls pandas/numpy/lxml/beautifulsoup4/curl_cffi transitively.
 # Pin the heavy scientific stack on both ends for reproducible builds.
-pandas>=2.1,<4
-numpy>=1.26,<3
+pandas>=3.1.2,<4
+numpy>=2.5.5,<3

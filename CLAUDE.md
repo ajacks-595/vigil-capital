@@ -52,7 +52,7 @@ are US stocks quoted in **USD** and bought in GBP.
 
 | Layer       | Choice                                                        |
 |-------------|---------------------------------------------------------------|
-| Backend     | Python 3.12, Flask (app-factory + blueprints)                 |
+| Backend     | Python 3.15, Flask (app-factory + blueprints)                 |
 | WSGI server | gunicorn (production), Flask dev server (local)               |
 | Persistence | SQLite (WAL mode, foreign keys ON), stored on a named volume  |
 | Market data | yfinance (prices, dividends, FX via `GBPUSD=X`); news from Yahoo Finance RSS |
@@ -887,7 +887,7 @@ The Trading 212 and AI keys here are the alternative to the Connections panel (Â
 
 ## 11. Docker
 
-- `Dockerfile`: `python:3.12-slim` **pinned by multi-arch digest** (amd64 +
+- `Dockerfile`: `python:3.15-slim` **pinned by multi-arch digest** (amd64 +
   arm64), install `requirements.txt`, copy app,
   `EXPOSE 8765`. A root entrypoint (`docker-entrypoint.sh`) re-asserts `/data`
   ownership then drops to the non-root `appuser` (uid 10001) via `gosu` before
