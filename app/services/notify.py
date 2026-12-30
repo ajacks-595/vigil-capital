@@ -25,8 +25,12 @@ logger = logging.getLogger(__name__)
 
 try:  # requests ships with yfinance in the image; guard so imports never fail
     import requests
+    _REAL_REQUESTS = requests
+    _REAL_POST = requests.post
 except Exception:  # pragma: no cover
     requests = None
+    _REAL_REQUESTS = None
+    _REAL_POST = None
 
 _DEDUPE_TTL = 60 * 60 * 24  # a given (holding, alert) notifies at most once/day
 _RETRY_TTL = 15 * 60        # after a failed delivery, retry no sooner than this
@@ -54,15 +58,110 @@ def _redact(url: str) -> str:
         return "<invalid url>"
 
 
+class _BlockedAddress(Exception):
+    """Target resolved to a link-local address (e.g. cloud metadata)."""
+
+
+def _is_link_local_addr(addr: str) -> bool:
+    ip = ipaddress.ip_address(addr.split("%")[0])
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_link_local
+
+
+def _connect_pinned(host: str, port: int, timeout: float | None) -> socket.socket:
+    """Resolve `host` once, refuse link-local addresses, and connect directly
+    to the validated IP so DNS rebinding between check and connect is impossible."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    for *_, sockaddr in infos:
+        if _is_link_local_addr(str(sockaddr[0])):
+            raise _BlockedAddress("that address isn't allowed")
+    last_err: OSError | None = None
+    for family, socktype, proto, _, sockaddr in infos:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if timeout is not None:
+                sock.settimeout(timeout)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            sock.close()
+            last_err = exc
+    raise last_err or OSError("could not connect")
+
+
+def _safe_session():
+    """A requests.Session that validates and connects to the resolved IP in one step."""
+    from requests.adapters import HTTPAdapter
+    from urllib3.connection import HTTPConnection as _Urllib3HTTPConnection
+    from urllib3.connection import HTTPSConnection as _Urllib3HTTPSConnection
+    from urllib3.connectionpool import HTTPConnectionPool as _Urllib3HTTPPool
+    from urllib3.connectionpool import HTTPSConnectionPool as _Urllib3HTTPSPool
+    from urllib3.exceptions import ConnectTimeoutError, NameResolutionError, NewConnectionError
+    from urllib3.poolmanager import PoolManager as _Urllib3PoolManager
+
+    class _SafeHTTPConn(_Urllib3HTTPConnection):
+        def _new_conn(self) -> socket.socket:
+            try:
+                return _connect_pinned(self._dns_host, self.port, self.timeout)
+            except _BlockedAddress:
+                raise
+            except socket.gaierror as e:
+                raise NameResolutionError(self.host, self, e) from e
+            except TimeoutError as e:
+                raise ConnectTimeoutError(self, f"Connection to {self.host} timed out.") from e
+            except OSError as e:
+                raise NewConnectionError(self, f"Failed to establish a new connection: {e}") from e
+
+    class _SafeHTTPSConn(_Urllib3HTTPSConnection):
+        def _new_conn(self) -> socket.socket:
+            try:
+                return _connect_pinned(self._dns_host, self.port, self.timeout)
+            except _BlockedAddress:
+                raise
+            except socket.gaierror as e:
+                raise NameResolutionError(self.host, self, e) from e
+            except TimeoutError as e:
+                raise ConnectTimeoutError(self, f"Connection to {self.host} timed out.") from e
+            except OSError as e:
+                raise NewConnectionError(self, f"Failed to establish a new connection: {e}") from e
+
+    class _SafeHTTPPool(_Urllib3HTTPPool):
+        ConnectionCls = _SafeHTTPConn  # type: ignore[assignment]
+
+    class _SafeHTTPSPool(_Urllib3HTTPSPool):
+        ConnectionCls = _SafeHTTPSConn  # type: ignore[assignment]
+
+    class _SafeAdapter(HTTPAdapter):
+        def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+            self.poolmanager = _Urllib3PoolManager(
+                num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
+            self.poolmanager.pool_classes_by_scheme = {
+                "http": _SafeHTTPPool, "https": _SafeHTTPSPool}
+
+    assert _REAL_REQUESTS is not None
+    s = _REAL_REQUESTS.Session()
+    adapter = _SafeAdapter()
+    s.mount("http://", adapter)
+    s.mount("https://", adapter)
+    return s
+
+
 def _post(wtype: str, url: str, message: str) -> tuple[bool, str]:
     if requests is None:
         return False, "HTTP client unavailable"
-    if _link_local(url):
+    use_safe = requests is _REAL_REQUESTS and getattr(requests, "post", None) is _REAL_POST
+    if not use_safe and _link_local(url):
         return False, "that address isn't allowed"
     try:
         # No redirects: the message goes to the configured address or nowhere.
-        resp = requests.post(url, json=_payload(wtype, message), timeout=_TIMEOUT,
-                             allow_redirects=False)
+        if use_safe:
+            with _safe_session() as sess:
+                resp = sess.post(url, json=_payload(wtype, message), timeout=_TIMEOUT,
+                                 allow_redirects=False)
+        else:
+            resp = requests.post(url, json=_payload(wtype, message), timeout=_TIMEOUT,
+                                 allow_redirects=False)
+    except _BlockedAddress:
+        return False, "that address isn't allowed"
     except Exception as exc:  # noqa: BLE001
         # The exception text includes the full URL (and so the token): log and
         # return only the error class.
