@@ -1,7 +1,8 @@
 services:
   vigil:
-    build: .
-    image: vigil-capital:latest
+    image: ghcr.io/ajacks-595/vigil-capital:1
+    # To build it yourself from a clone, uncomment this and run `docker compose up -d --build`.
+    # build: .
     container_name: vigil-capital
     restart: unless-stopped
     # Host:container. Change the host side (left) to remap on your LAN.
