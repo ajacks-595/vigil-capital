@@ -52,6 +52,7 @@ def create_app(test_config: dict | None = None):
     from .routes.accounts import bp as accounts_bp
     from .routes.ai import bp as ai_bp
     from .routes.api import bp as api_bp
+    from .routes.connections import bp as connections_bp
     from .routes.crud import bp as crud_bp
     from .routes.export import bp as export_bp
     from .routes.views import bp as views_bp
@@ -61,6 +62,7 @@ def create_app(test_config: dict | None = None):
     app.register_blueprint(crud_bp)
     app.register_blueprint(accounts_bp)
     app.register_blueprint(ai_bp)
+    app.register_blueprint(connections_bp)
     app.register_blueprint(export_bp)
 
     # The chosen layout and theme are part of every page (the login page too), so

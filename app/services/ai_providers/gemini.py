@@ -6,7 +6,7 @@ send back every earlier step exactly as it came, reasoning signatures included.
 from __future__ import annotations
 
 from . import http
-from .base import Model, Reply, add_source, setting, with_choice
+from .base import AIError, Model, Reply, add_source, setting, with_choice
 
 NAME, LABEL, SENT_TO = "gemini", "Gemini", "Google"
 EXTRA_PROMPT = ""
@@ -29,6 +29,15 @@ def models() -> list[Model]:
     known = [Model(NAME, "gemini-4-carbon", "Gemini 4 Carbon", True, SENT_TO),
              Model(NAME, "gemini-helium", "Gemini Helium", True, SENT_TO)]
     return with_choice(known, setting("GEMINI_MODEL"), provider=NAME, web=True, sent_to=SENT_TO)
+
+
+def check() -> bool:
+    try:
+        http.request_json("GET", f"{BASE_URL}/v1beta/models?pageSize=1",
+                          {"x-goog-api-key": setting("GEMINI_API_KEY")}, timeout=15)
+    except (http.Refused, http.Unreachable) as exc:
+        raise AIError(explain(exc, {"model": ""})) from exc
+    return True
 
 
 def _steps(messages: list[dict]) -> list[dict]:
@@ -166,7 +175,7 @@ def explain(exc: Exception, chat: dict) -> str:
     if exc.code in _BLOCKED:
         return "Gemini declined to answer that. Try asking it differently."
     if exc.status == 401 or "api key" in exc.detail.lower():
-        return "Google rejected the API key. Check GEMINI_API_KEY."
+        return "Google rejected the API key. Check it under Settings, Connections."
     if exc.status == 403:
         return "This Google key isn't allowed to do that. Check that billing is on for its project."
     if exc.status == 404:

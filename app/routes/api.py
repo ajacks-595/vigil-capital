@@ -321,7 +321,7 @@ def sync_t212():
 def run_t212_sync():
     if not t212_service.is_configured():
         return api_error(
-            "Trading 212 sync is not configured (set T212_API_KEY and T212_API_SECRET)",
+            "Trading 212 isn't connected yet: add its key under Settings, Connections",
             400,
         )
     try:

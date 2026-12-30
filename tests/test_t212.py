@@ -36,7 +36,7 @@ def test_zero_config_leaves_app_fully_working(client):
 
     r = client.post("/api/sync/t212", json={})
     assert r.status_code == 400
-    assert "not configured" in r.get_json()["error"].lower()
+    assert "isn't connected yet" in r.get_json()["error"]
 
     # Regular refresh still works with zero T212 config.
     ref = client.post("/api/refresh", json={})

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from . import http
-from .base import Model, Reply, add_source, joined, setting, with_choice
+from .base import AIError, Model, Reply, add_source, joined, setting, with_choice
 
 NAME, LABEL, SENT_TO = "lumo", "Lumo", "Proton"
 EXTRA_PROMPT = "\n- When you use a web page, link to it in the text."
@@ -28,6 +28,20 @@ def models() -> list[Model]:
     known = [Model(NAME, "lumo-max", "Lumo Max", True, SENT_TO),
              Model(NAME, "lumo-lite", "Lumo Lite", True, SENT_TO)]
     return with_choice(known, setting("LUMO_MODEL"), provider=NAME, web=True, sent_to=SENT_TO)
+
+
+def check() -> bool:
+    """Proton documents this request, but not that it refuses a wrong key: only a refusal
+    says anything."""
+    try:
+        http.request_json("GET", f"{BASE_URL}/models",
+                          {"Authorization": f"Bearer {setting('LUMO_API_KEY')}"}, timeout=15)
+    except http.Unreachable as exc:
+        raise AIError(explain(exc, {"model": ""})) from exc
+    except http.Refused as exc:
+        if exc.status in (401, 402, 403):
+            raise AIError(explain(exc, {"model": ""})) from exc
+    return False
 
 
 def _events(body: dict):
@@ -116,7 +130,7 @@ def explain(exc: Exception, chat: dict) -> str:
     if exc.code == "context_length_exceeded":
         return "This chat is too long for the model. Start a new one."
     if exc.status == 401:
-        return "Proton rejected the API key. Check LUMO_API_KEY."
+        return "Proton rejected the API key. Check it under Settings, Connections."
     if exc.status in (402, 403):
         return "Proton refused: check that your plan includes the Lumo API and that it has credits."
     if exc.status == 404:

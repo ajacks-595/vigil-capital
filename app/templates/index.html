@@ -300,7 +300,10 @@
     <section class="panel panel-spaced" id="accounts-panel" hidden>
       <div class="panel-head panel-head-wrap">
         <h2>Accounts and cash</h2>
-        <button class="btn btn-sm" data-action="add-account">{{ icon("plus") }}<span>Add cash account</span></button>
+        <div class="head-buttons">
+          <button class="btn btn-sm" data-action="connections" id="connect-t212-btn"{% if t212_configured %} hidden{% endif %}><span>Connect Trading 212</span></button>
+          <button class="btn btn-sm" data-action="add-account">{{ icon("plus") }}<span>Add cash account</span></button>
+        </div>
       </div>
       <div class="table-wrap" tabindex="0" role="region" aria-label="Accounts and cash">
         <table class="data-table" id="accounts-table">
@@ -457,17 +460,8 @@
       <div class="panel-head"><h2>Set up the AI review</h2></div>
       <div class="ask-help">
         <p>Ask an AI to review your holdings, look for trends, or talk through where things may go. It reads your portfolio and can't change it.</p>
-        <p>Add one or more of these to Vigil's settings file on the server, then run <code>docker compose up -d</code>:</p>
-        <dl class="ask-services">
-          <div><dt>Claude <code>ANTHROPIC_API_KEY</code></dt>
-            <dd>A key from <a href="https://platform.claude.com" target="_blank" rel="noopener noreferrer">platform.claude.com</a>, with some credit on the account.</dd></div>
-          <div><dt>Gemini <code>GEMINI_API_KEY</code></dt>
-            <dd>A key from <a href="https://aistudio.google.com" target="_blank" rel="noopener noreferrer">Google AI Studio</a>, with billing on. Google keeps questions that search the web for 30 days.</dd></div>
-          <div><dt>Lumo <code>LUMO_API_KEY</code></dt>
-            <dd>A key from <a href="https://lumo.proton.me" target="_blank" rel="noopener noreferrer">lumo.proton.me</a>, under API. It comes with Lumo Ultra, business plans and Visionary.</dd></div>
-          <div><dt>Ollama <code>OLLAMA_URL</code></dt>
-            <dd>The address of your own Ollama server, such as <code>http://192.168.1.30:11434</code>. With a model it runs itself, nothing leaves your network.</dd></div>
-        </dl>
+        <p>It can use Claude, Gemini, Proton's Lumo, or a model on your own Ollama server. Connect any of them, and choose between them for each chat.</p>
+        <p><button type="button" class="btn btn-primary" data-action="connections">Connect an AI</button></p>
         <p class="muted">Your tickers, amounts and notes are sent to the service you choose; names, account numbers and keys are not. Claude, Gemini and Lumo charge for each question.</p>
       </div>
     </section>

@@ -56,6 +56,7 @@ from ..validation import (
     parse_number,
     valid_date,
 )
+from . import connections
 
 logger = logging.getLogger(__name__)
 
@@ -117,10 +118,27 @@ class Account(NamedTuple):
     account_type: str
     api_key: str
     api_secret: str
+    env: str = ""  # "" = T212_ENV; a key from the Connections panel knows its own
 
 
-def _key_pairs() -> list[tuple[str, str, str]]:
-    """[(account type, key, secret)] for each complete pair in the settings."""
+def accounts_in_environment() -> set[str]:
+    """Account types whose key is in the server's settings, so not for the page to change."""
+    return {p[0] for p in _environment_pairs()}
+
+
+def _key_pairs() -> list[Account]:
+    """Every account with a key: the environment's, then the Connections panel's."""
+    pairs = [Account(*p) for p in _environment_pairs()]
+    taken = {p.account_type for p in pairs}
+    for kind in _API_ACCOUNTS:
+        mine = connections.saved(f"t212-{kind.lower()}")
+        if kind not in taken and mine.get("key") and mine.get("secret"):
+            pairs.append(Account(kind, mine["key"], mine["secret"], mine.get("env") or "live"))
+    return pairs
+
+
+def _environment_pairs() -> list[tuple[str, str, str]]:
+    """[(account type, key, secret)] for each complete pair in the environment."""
     first = (_setting_str("T212_ACCOUNT_TYPE", "GIA") or "GIA").upper()
     pairs = [(first, _setting_str("T212_API_KEY"), _setting_str("T212_API_SECRET")),
              ("ISA", _setting_str("T212_ISA_API_KEY"), _setting_str("T212_ISA_API_SECRET"))]
@@ -134,15 +152,14 @@ def is_configured() -> bool:
 
 def synced_accounts() -> set[str]:
     """Account types whose cash and interest come from Trading 212."""
-    return {kind for kind, _, _ in _key_pairs()}
+    return {p.account_type for p in _key_pairs()}
 
 
 def _get_config() -> tuple[list[Account], str, str]:
-    accounts = [Account(*p) for p in _key_pairs()]
+    accounts = _key_pairs()
     if not accounts:
         raise T212ConfigError(
-            "Trading 212 sync is not configured (set T212_API_KEY and T212_API_SECRET)"
-        )
+            "Trading 212 isn't connected yet: add its key under Settings, Connections")
     kinds = [a.account_type for a in accounts]
     if any(k not in _API_ACCOUNTS for k in kinds):
         raise T212ConfigError(
@@ -158,7 +175,7 @@ def _get_config() -> tuple[list[Account], str, str]:
     default_book = (_setting_str("T212_DEFAULT_BOOK", "swing") or "swing").lower()
     if default_book not in BOOKS:
         raise T212ConfigError("T212_DEFAULT_BOOK must be 'swing' or 'dividend'")
-    return accounts, env, default_book
+    return [a if a.env else a._replace(env=env) for a in accounts], env, default_book
 
 
 def normalize_t212_ticker(raw: str | None) -> str | None:
@@ -281,8 +298,7 @@ class T212Client:
                 "History (orders, dividends, transactions) and Portfolio")
         if resp.status_code == 401:
             raise T212AuthError(
-                "Trading 212 rejected the API credentials "
-                "(check T212_API_KEY, T212_API_SECRET and T212_ENV)"
+                "Trading 212 rejected the API key. Check it under Settings, Connections"
             )
         if resp.status_code >= 400:
             raise T212ConnectionError(
@@ -388,12 +404,24 @@ class T212Client:
         cache.delete(resume_key)
         return items
 
+    def _patiently(self, path: str) -> Any:
+        """One request, again after a short wait if the last was seconds ago: checking a
+        key and then syncing asks for the same two things."""
+        url = f"{self.api_base}{path}"
+        try:
+            return self._request_json(url)[0]
+        except T212RateLimitError as exc:
+            if exc.retry_after is None or exc.retry_after > MAX_RATE_LIMIT_WAIT_SEC:
+                raise
+            _sleep(exc.retry_after)
+            return self._request_json(url)[0]
+
     def get_account_summary(self) -> dict:
-        data, _ = self._request_json(f"{self.api_base}/equity/account/summary")
+        data = self._patiently("/equity/account/summary")
         return data if isinstance(data, dict) else {}
 
     def get_positions(self) -> list[dict]:
-        data, _ = self._request_json(f"{self.api_base}/equity/positions")
+        data = self._patiently("/equity/positions")
         if not isinstance(data, list):
             return []
         return [x for x in data if isinstance(x, dict)]
@@ -409,6 +437,42 @@ class T212Client:
     def get_transactions(
         self, known: Callable[[list[dict]], bool] | None = None) -> list[dict]:
         return self._get_paginated("/equity/history/transactions", known=known)
+
+
+def try_key(account_type: str, key: str, secret: str) -> dict:
+    """Check a key before it is saved, and say what it opens.
+
+    Nothing in the API names the account a key belongs to, and mixing up the two would
+    count every share twice. So its holdings are compared with the ones already here:
+    `looks_like` is the other account when they fit that one better."""
+    client = T212Client(key, secret, env="live")
+    try:
+        summary = client.get_account_summary()
+    except T212PermissionError:
+        raise
+    except T212AuthError:  # a practice account's key only works on the practice server
+        client = T212Client(key, secret, env="demo")
+        try:
+            summary = client.get_account_summary()
+        except T212AuthError as exc:
+            raise T212AuthError("Trading 212 didn't accept that key and secret. Check that "
+                                "you copied both in full.") from exc
+    _require_gbp(summary)
+    tickers = {normalize_t212_ticker(_as_dict(p.get("instrument")).get("ticker") or p.get("ticker"))
+               for p in client.get_positions()} - {None}
+    mine = {k: {h["ticker"] for h in repo.list_holdings() if h["account_type"] == k}
+            for k in _API_ACCOUNTS}
+    other = next(k for k in _API_ACCOUNTS if k != account_type)
+    here = len(tickers & mine[account_type] - mine[other])
+    there = len(tickers & mine[other] - mine[account_type])
+    ref = summary.get("id")
+    return {
+        "env": client.env, "practice": client.env == "demo",
+        # Enough to notice the same account twice, without keeping its number.
+        "account": hashlib.sha256(f"t212:{ref}".encode()).hexdigest()[:16] if ref else None,
+        "holdings": len(tickers), "total_value": parse_number(summary.get("totalValue")),
+        "looks_like": other if there > here else None, "matches": there,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -695,14 +759,14 @@ def sync(client: T212Client | None = None) -> dict:
     or not at all. One failing doesn't stop the other: it is listed in `errors`,
     unless nothing could be synced, when its error is raised. `client` replaces the
     real one (tests)."""
-    accounts, env, default_book = _get_config()
+    accounts, _, default_book = _get_config()
     done: list[dict] = []
     errors: list[dict] = []
     failure: T212Error | None = None
     for a in accounts:
         try:
             done.append(_sync_account(
-                client or T212Client(a.api_key, a.api_secret, env=env),
+                client or T212Client(a.api_key, a.api_secret, env=a.env),
                 a.account_type, default_book))
         except T212Error as exc:
             failure = failure or exc
@@ -710,7 +774,7 @@ def sync(client: T212Client | None = None) -> dict:
     if failure and not done:
         raise failure
     return {
-        "synced": True, "env": env, "errors": errors,
+        "synced": True, "env": accounts[0].env, "errors": errors,
         "positions_seen": sum(r["positions_seen"] for r in done),
         **{k: sum(r[k] for r in done) for k in _COUNTS},
         **{k: [x for r in done for x in r[k]] for k in _LISTS},
@@ -718,13 +782,18 @@ def sync(client: T212Client | None = None) -> dict:
     }
 
 
-def _sync_account(client: T212Client, account_type: str, default_book: str) -> dict:
-    summary = client.get_account_summary()
+def _require_gbp(summary: dict) -> str:
+    """Every amount is stored as sterling, so anything else would be wrong."""
     currency = str(summary.get("currency") or "GBP").strip().upper()
     if currency != "GBP":
-        # Every amount is stored as sterling, so anything else would be wrong.
         raise T212ConfigError(
             f"the Trading 212 account is in {currency}; only GBP accounts can be synced")
+    return currency
+
+
+def _sync_account(client: T212Client, account_type: str, default_book: str) -> dict:
+    summary = client.get_account_summary()
+    currency = _require_gbp(summary)
     positions = client.get_positions()
     # Once the whole history has been stored, only new pages are needed.
     marker = _full_history_key(account_type)

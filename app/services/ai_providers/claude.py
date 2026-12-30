@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
-from .base import PING_SECONDS, Model, Reply, add_source, setting, with_choice
+from .base import PING_SECONDS, AIError, Model, Reply, add_source, setting, with_choice
 
 if TYPE_CHECKING:
     import anthropic
@@ -52,6 +52,15 @@ def _client() -> anthropic.Anthropic:
     return anthropic.Anthropic(
         api_key=setting("ANTHROPIC_API_KEY"),
         timeout=anthropic.Timeout(600.0, connect=10.0))
+
+
+def check() -> bool:
+    import anthropic
+    try:
+        _client().with_options(timeout=15, max_retries=1).models.list(limit=1)
+    except anthropic.APIError as exc:
+        raise AIError(explain(exc, {"model": ""}) or "Anthropic couldn't check the key.") from exc
+    return True
 
 
 def converse(chat: dict, messages: list[dict[str, Any]]):
@@ -124,7 +133,7 @@ def cost(model: str, usage: dict) -> dict:
 def explain(exc: Exception, chat: dict) -> str:
     import anthropic
     if isinstance(exc, anthropic.AuthenticationError):
-        return "Anthropic rejected the API key. Check ANTHROPIC_API_KEY."
+        return "Anthropic rejected the API key. Check it under Settings, Connections."
     if isinstance(exc, anthropic.PermissionDeniedError):
         return "This API key isn't allowed to use the model."
     if isinstance(exc, anthropic.NotFoundError):

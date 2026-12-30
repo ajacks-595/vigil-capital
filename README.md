@@ -33,7 +33,7 @@ made for one UK investor running it on a home server.
 - Live prices + automatic GBP/USD conversion.
 - Per-holding **price gain/loss** *and* **total return** (price + dividends) in £ and %.
 - **Realised profit over time** — chronological cumulative chart, period comparison table, and monthly/yearly breakdown of realised stock gains, received dividends, and total return, filterable by book (`swing`, `dividend`, `all`) and timeframe (`month`, `30d`, `90d`, `ytd`, `tax_year`, `1y`, `all`).
-- **Optional read-only Trading 212 sync (experimental)** — set `T212_API_KEY` and `T212_API_SECRET` in `.env` to sync positions, filled orders, dividends, cash and interest idempotently (add `T212_ISA_API_KEY` and `T212_ISA_API_SECRET` for a Stocks ISA; the API doesn't cover the SIPP or Cash ISA) via `⇄ Sync T212` or `⟳ Refresh` (leave unset for zero-config manual mode).
+- **Optional read-only Trading 212 sync (experimental)** — positions, filled orders, dividends, cash and interest from your Invest and Stocks ISA accounts (the API doesn't cover the SIPP or Cash ISA). Connect them under **Settings → Connections**, then use `⇄ Sync T212` or `⟳ Refresh`.
 - Dividend schedule (ex/pay dates, frequency), **projected income**, and
   **received-income tracking** (30d / 12m / all-time) with manual correction.
 - **Upcoming dividend calendar** across all holdings, date-ordered, plus a
@@ -50,8 +50,8 @@ made for one UK investor running it on a home server.
   interest counted in Money made. The same share can be in more than one.
 - **AI review (optional, experimental):** ask Claude, Gemini, Proton Lumo or a model on your own Ollama
   server about your holdings, trends and risks, and choose per chat. It reads a snapshot
-  and can't change anything. See `.env.example` for the keys; all but Ollama charge per
-  question.
+  and can't change anything. Connect them under **Settings → Connections**; all but
+  Ollama charge per question.
 - **Four layouts and seven themes**, chosen under **Appearance** and saved for every
   device: Studio, Cards, Desk (dense) or Classic, in Midnight, Evergreen, Carbon,
   Dusk, Terminal, Daylight or Broadsheet, or matching your device's light/dark setting.
@@ -131,8 +131,9 @@ The dev DB is created at `./data/dashboard.db` (gitignored).
    matching is chronological, and a sale for more shares than you held is
    rejected.
 3. **⚙ Settings** — benchmark rates, alert band %, and cache intervals.
-4. **⇄ Sync T212** *(optional)* — appears when `T212_API_KEY` and `T212_API_SECRET` are set. Runs a read-only idempotent sync against Trading 212 (`T212_ENV=demo` or `live`; new tickers default to `T212_DEFAULT_BOOK=swing` and `T212_ACCOUNT_TYPE=GIA`, so set that to `ISA` for an ISA). GBP accounts only. Trades you typed that don't match Trading 212's are never doubled: the app asks which to use. Share splits aren't imported: the app lists them, and any share count that differs from the broker's, after the sync.
-5. **⟳ Refresh** — runs Trading 212 sync (if configured) and forces a live yfinance re-fetch (otherwise market data is cached ~20 min).
+4. **⚙ Settings → Connections** *(optional)* — add your Trading 212 and AI keys. Each is checked, then kept in a file on your server that only Vigil can read. It's never shown again and isn't in your backups, so add your keys again if you move to a new server. You can set them in `.env` instead: see `.env.example`.
+5. **⇄ Sync T212** *(optional)* — appears once Trading 212 is connected. Runs a read-only idempotent sync. New tickers go in the Swing book unless `T212_DEFAULT_BOOK=dividend`. GBP accounts only. Trades you typed that don't match Trading 212's are never doubled: the app asks which to use. Share splits aren't imported: the app lists them, and any share count that differs from the broker's, after the sync.
+6. **⟳ Refresh** — runs Trading 212 sync (if connected) and forces a live yfinance re-fetch (otherwise market data is cached ~20 min).
 
 ## Currency & return model (important)
 Home currency is GBP. A UK investor's return legitimately includes FX movement,

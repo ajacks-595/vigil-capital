@@ -1,6 +1,7 @@
 // Vigil Capital dashboard controller. ES module (loaded with type="module").
 import { applyLook, openAppearance } from "./appearance.js";
 import { initAsk, loadAsk } from "./ask.js";
+import { openConnections } from "./connections.js";
 import { drawDonut, lineChart, proximityBar, sparkSvg } from "./chart.js";
 
 const PORTFOLIO_MS = 20 * 60 * 1000;
@@ -1458,6 +1459,10 @@ async function openSettings() {
   try { s = await getJSON("/api/settings"); } catch { /* defaults */ }
   try { checks = await getJSON("/api/checks"); } catch { /* status is optional */ }
   openModal("Settings", `
+    <div class="setting-row">
+      <div><strong>Connections</strong><p class="hint">Keys for Trading 212 and the AI review</p></div>
+      <button type="button" class="btn btn-sm" data-action="connections">Open</button>
+    </div>
     <form data-form="settings">
       <div class="row2">
         <div class="field"><label>Mortgage benchmark %</label>
@@ -1670,6 +1675,14 @@ function showT212Issues(r) {
   return true;
 }
 
+// A key was added or removed under Connections.
+function connectionsChanged(rows) {
+  const on = ["t212-gia", "t212-isa"].some((id) => rows[id].state !== "off");
+  el("sync-t212-btn").hidden = !on;
+  el("connect-t212-btn").hidden = on;
+  if (state.activeTab === "ask") loadAsk();
+}
+
 async function doSyncT212() {
   const btn = el("sync-t212-btn");
   if (!btn) return;
@@ -1823,6 +1836,9 @@ document.addEventListener("click", async (e) => {
     case "add-holding": openAddHolding(); break;
     case "settings": openSettings(); break;
     case "appearance": openAppearance({ openModal, api, toast }); break;
+    case "connections":
+      openConnections({ openModal, closeModal, api, toast, sync: doSyncT212, changed: connectionsChanged });
+      break;
     case "set-history-view": setHistoryView(target.dataset.view); break;
     case "more-news": state.newsAll = !state.newsAll; renderNews(state.news); break;
     case "sync-t212": doSyncT212(); break;

@@ -40,8 +40,8 @@ are US stocks quoted in **USD** and bought in GBP.
 **Non-goals (v1)**
 - No multi-user. Signing in is **always required** and has no off switch: one password,
   or a sign-in proxy's header. CSRF and Host-header (DNS-rebinding) protection are always
-  on too (§12). The only DB-stored secret is the optional webhook URL (the Trading 212
-  and AI keys come from env).
+  on too (§12). The only DB-stored secret is the optional webhook URL; the Trading 212
+  and AI keys are in a private file or the environment (§8d).
 - No order placement or write brokerage integration (Trading 212 sync is strictly
   read-only). No tax-lot accounting beyond UK HMRC share matching (Section 104).
 - No real-time streaming; data is polled and cached.
@@ -470,6 +470,8 @@ alert band 0–100.
   problems, chats }`, the models a new chat can use, best first; `problems` says what is
   wrong with a service that is set up but unusable. `GET /api/ai/chats/<id>`.
 - `GET /api/ai/suggestions/<message id>` — an HTML page for a sandboxed frame (§8c).
+- `GET /api/connections` — `[{ id, label, state: "off"|"saved"|"server", saved_at,
+  practice }]` (§8d); `id` is `t212-gia`, `t212-isa`, `claude`, `gemini`, `lumo` or `ollama`.
 - `GET /api/checks` — `{ enabled, interval_minutes, last: { ran_at, ok, holdings,
   snapshots, unpriced } | null }`, the background-check status.
 - `GET /api/dividends/history?holding_id=<id>` — list of received/announced rows.
@@ -528,6 +530,11 @@ alert band 0–100.
 - `POST /api/ai/ask` `{ message, chat_id?, web?, model? }` (`model` is an `id` from
   `GET /api/ai`, for a new chat) — answers as `text/event-stream`
   (§8c). `DELETE /api/ai/chats/<id>`.
+- `PUT /api/connections/<id>` `{ key, secret?, url?, confirm? }` — try a key, then save it:
+  `{ saved: true, checked, holdings?, total_value?, practice? }`, or `{ saved: false,
+  looks_like, matches }` for a Trading 212 key that seems to be the other account's (send
+  `confirm` to save it anyway). 400 if it doesn't work, 409 if the environment sets it.
+  `DELETE` removes it.
 - `POST /api/refresh` `{ ticker?: string }` — when `ticker` is omitted and
   Trading 212 credentials are configured, runs read-only T212 sync first
   (best-effort), then expires caches and triggers yfinance refetch.
@@ -638,7 +645,7 @@ An account is its type (`GIA`, `ISA`, `SIPP`, `CASH_ISA`): Trading 212 gives one
 one of each. The same ticker can be in several, as separate holdings with separate
 share pools.
 
-What the API can do (docs checked 2026-12-29, v0 beta):
+Keys: §8d. What the API can do (docs checked 2026-12-29, v0 beta):
 - **Invest and Stocks ISA only**, one key each, and nothing says which account a key is
   for. SIPP and Cash ISA are typed in.
 - Interest is in `/equity/history/transactions` as `INTEREST_ON_FREE_CASH` and
@@ -658,14 +665,14 @@ after the last typed entry.
 
 ## 8c. AI review
 
-`services/ai.py` and `services/ai_providers/`, the Ask tab. Off until one of
-`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `LUMO_API_KEY` or `OLLAMA_URL` is set; the user
-picks a model for each new chat. Rules, for every service:
+`services/ai.py` and `services/ai_providers/`, the Ask tab. Off until a service is
+connected (§8d); the user picks a model for each new chat. Rules, for every service:
 - **Read-only by construction.** The model gets a JSON snapshot as text and no tool that
   touches Vigil; its only tool is the service's own web search. Never give it a
   client-side tool that writes, or act on what it says.
 - **Say what is sent, and to whom.** Tickers, amounts, dates, notes, headlines. No names,
-  account numbers, keys or ids; the tests check. The setup text in `index.html` and the
+  account numbers, keys or ids; the tests check. The setup text in `index.html`, the
+  help in `connections.js` and the
   line beside the picker (`Model.sent_to`) tell the user: keep them true.
 - **Append-only.** A chat keeps the service, model, instructions and web setting it
   started with, and stored blocks go back unchanged. Claude and Gemini reject a
@@ -675,11 +682,12 @@ picks a model for each new chat. Rules, for every service:
   all. Each service has its own end marker; a stream without it is a failure.
 - Answers are untrusted text (they can quote web pages): `markdown.js` builds DOM nodes
   with `textContent`, no HTML, no images, http(s) links only.
-- Keys and the Ollama address come from env only, never the database or the page, and
-  are taken out of anything logged.
+- Keys and the Ollama address come from the Connections panel or env (§8d), never the
+  database, are never sent to the page, and are taken out of anything logged.
 
 Adding a service: a module with the parts listed in `ai_providers/base.py`, one line in
-`PROVIDERS`, its name in `SERVICES` (`ask.js`), the setup text, and its tests.
+`PROVIDERS`, its name in `SERVICES` (`ask.js`), its keys in `connections.py` and
+`connections.js`, and its tests.
 
 | | Claude | Gemini | Lumo | Ollama |
 |---|---|---|---|---|
@@ -707,6 +715,27 @@ Adding a service: a module with the parts listed in `ai_providers/base.py`, one 
 - None of the four, nor Trading 212, has been called for real yet: the tests use stand-ins
   that speak the published formats. The README calls both experimental; change that once
   they have been.
+
+---
+
+## 8d. Connections: keys for outside services
+
+`services/connections.py`, `routes/connections.py`, `connections.js`. The panel opens from
+Settings, the Ask tab's setup text, and Accounts and cash.
+- Saved in `<db dir>/.connections.json`, mode 600, written whole under a lock. Not in the
+  database, so in neither the JSON backup nor a database copy.
+- **A key goes in and never comes out.** `GET /api/connections` says only whether there is
+  one. No route, message or log may contain a key or part of one; the tests search for it.
+- **Tried before it is kept,** with a request that costs nothing, so a mistyped key can't
+  replace a working one. Proton doesn't say its request refuses a bad key, so Lumo answers
+  `checked: false`.
+- **The environment wins,** a whole service at a time, and then the panel can't change it.
+  Read keys with `connections.value(name)` (`setting()` in the AI services), never
+  `current_app.config`.
+- **Trading 212:** `t212.try_key` tries the real server, then the practice one, and keeps
+  which. The API doesn't say which account a key is for, and swapping the two would count
+  every share twice, so its holdings are compared with those here (`looks_like`; the user
+  decides), and the same account can't be connected twice (a hash of its number is kept).
 
 ---
 
@@ -743,6 +772,7 @@ vigil-capital/
 │   │   ├── accounts.py       # what each account holds in shares, cash and interest
 │   │   ├── ai.py             # AI review: snapshot, conversations, streaming answers
 │   │   ├── ai_providers/     # base.py, http.py, and claude, gemini, lumo, ollama
+│   │   ├── connections.py    # keys for Trading 212 and the AI services (§8d)
 │   │   ├── scheduler.py      # background checks: one worker leads, via a file lock
 │   │   ├── fx.py             # GBP/USD and other rates (cached); back-fills trade rates
 │   │   ├── prices.py         # current price + name + annual-dividend rate (cached)
@@ -761,6 +791,7 @@ vigil-capital/
 │   │   ├── crud.py           # holdings/purchases/dividends mutations
 │   │   ├── accounts.py       # cash, interest, settling a sync conflict
 │   │   ├── ai.py             # the Ask tab's API
+│   │   ├── connections.py    # add, replace and remove keys
 │   │   └── export.py         # CSV exports
 │   ├── templates/
 │   │   ├── base.html         # <html> carries the layout and theme
@@ -780,6 +811,7 @@ vigil-capital/
 │           ├── app.js        # data fetch, render tables/cards, modals, refresh
 │           ├── appearance.js # the Appearance panel
 │           ├── ask.js        # the Ask tab
+│           ├── connections.js # the Connections panel
 │           ├── markdown.js   # shows AI answers as DOM nodes, never as HTML
 │           └── chart.js      # SVG line chart, donut, sparkline (NOT the chart.js lib)
 ├── tests/
@@ -793,6 +825,7 @@ vigil-capital/
 │   ├── test_ai.py            # what the AI is sent, that it can't write, failures (Claude)
 │   ├── test_ai_providers.py  # the same for Gemini, Lumo and Ollama, against stand-ins
 │   ├── test_sign_in.py       # that no route works without signing in
+│   ├── test_connections.py   # keys: tried first, never sent back, swapped accounts
 │   ├── test_appearance.py    # layouts/themes: saving, fallback, readable colours
 │   ├── test_scheduler.py     # background checks: timing, leadership, failure
 │   ├── test_t212_review.py   # T212 regressions: long histories, splits, reconciliation
@@ -810,6 +843,8 @@ owns all SQL.
 ---
 
 ## 10. Configuration (env vars)
+
+The Trading 212 and AI keys here are the alternative to the Connections panel (§8d).
 
 | env var       | default            | meaning                              |
 |---------------|--------------------|--------------------------------------|

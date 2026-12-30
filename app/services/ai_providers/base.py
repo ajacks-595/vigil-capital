@@ -4,7 +4,9 @@ A service is a module with:
 
 - `NAME`, `LABEL`, `SENT_TO`: its id, its name, and whose computers read the question.
 - `EXTRA_PROMPT`: added to the instructions of a chat with it ("" for none).
-- `configured()`: whether the settings file turns it on.
+- `configured()`: whether it has been set up, on the page or in the environment.
+- `check()`: try the key without spending anything. True if it works, False if there is no
+  way to tell; an `AIError` says what is wrong.
 - `models()`: what can be chosen for a new chat, best first.
 - `converse(chat, messages)`: a generator of events that returns a `Reply`.
 - `read(content, sources)`: the readable text of a stored answer.
@@ -17,9 +19,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from flask import current_app
-
-from config import Config
+from .. import connections
 
 PING_SECONDS = 10  # keeps proxies from closing a quiet connection
 
@@ -48,7 +48,7 @@ class Reply:
 
 
 def setting(name: str) -> str:
-    return str(current_app.config.get(name) or getattr(Config, name, "") or "").strip()
+    return connections.value(name)
 
 
 def with_choice(models: list[Model], chosen: str, **new) -> list[Model]:

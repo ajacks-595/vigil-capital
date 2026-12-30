@@ -32,7 +32,7 @@ def _server() -> str:
     except ValueError:
         ok = False
     if not ok:
-        raise AIError("OLLAMA_URL should look like http://192.168.1.30:11434")
+        raise AIError("Ollama's address should look like http://192.168.1.30:11434")
     return url
 
 
@@ -59,7 +59,7 @@ def models() -> list[Model]:
             found = None
         _listed[server] = (now, found)
     if found is None:
-        raise AIError("Ollama can't be reached. Check OLLAMA_URL, and that Ollama accepts "
+        raise AIError("Ollama can't be reached. Check its address, and that it accepts "
                       "connections from other machines (OLLAMA_HOST=0.0.0.0).")
     if not found:
         raise AIError("Ollama has no models yet: run “ollama pull” with the one you want.")
@@ -68,6 +68,11 @@ def models() -> list[Model]:
         names = (chosen, f"{chosen}:latest")
         found = sorted(found, key=lambda m: m.name not in names)
     return found
+
+
+def check() -> bool:
+    _listed.pop(_server(), None)  # ask again: what it said before may be out of date
+    return bool(models())
 
 
 def _context(server: str, model: str, characters: int) -> int:
@@ -131,7 +136,7 @@ def explain(exc: Exception, chat: dict) -> str:
     if exc.status == 404:
         return f"Ollama doesn't have “{chat['model']}” any more. Start a new chat with another model."
     if exc.status in (401, 402, 403):
-        return "Ollama refused: check OLLAMA_API_KEY and the account's credit."
+        return "Ollama refused: check its key and the account's credit."
     if "memory" in exc.detail.lower():
         return f"The Ollama server doesn't have enough memory for “{chat['model']}”. Try a smaller model."
     return "Ollama had a problem answering (see the server log)."
