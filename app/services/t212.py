@@ -52,6 +52,7 @@ from ..validation import (
     BOOKS,
     TICKER_RE,
     TRADE_MAX_FUTURE_DAYS,
+    listing_currency,
     norm_price_currency,
     norm_quote_currency,
     parse_number,
@@ -503,9 +504,7 @@ def _ensure_holding(
             repo.set_holding_name(existing["id"], name[:200])
         return existing["id"], False
 
-    inferred_cur = norm_quote_currency(currency)
-    if not inferred_cur:
-        inferred_cur = "GBp" if ticker.endswith(".L") else "USD"
+    inferred_cur = norm_quote_currency(currency) or listing_currency(ticker)
     hid = repo.create_holding(
         ticker=ticker,
         name=name[:200] if name else None,
@@ -745,10 +744,6 @@ def _parse_interest_item(item: dict) -> dict | None:
             "external_id": f"t212:txn:{str(ref).strip()}"}
 
 
-def _full_history_key(account_type: str) -> str:
-    return f"t212:full_history:{account_type}"
-
-
 def _already_stored(external_ids: Callable[[dict], str | None],
                     exists: Callable[[str], bool]) -> Callable[[list[dict]], bool]:
     """A page test for `_get_paginated`: every importable record on it is known."""
@@ -770,7 +765,7 @@ def _ext_id(parse: Callable[[dict], dict | None]) -> Callable[[dict], str | None
 
 _COUNTS = ("holdings_created", "purchases_added", "sales_added", "dividends_added",
            "interest_added", "orders_skipped", "dividends_skipped")
-_LISTS = ("needs_review", "mismatches", "conflicts", "splits")
+_LISTS = ("needs_review", "mismatches", "conflicts", "splits", "dividends_matched")
 
 
 def sync(client: T212Client | None = None) -> dict:
@@ -793,6 +788,11 @@ def sync(client: T212Client | None = None) -> dict:
             errors.append({"account_type": a.account_type, "error": str(exc)})
     if failure and not done:
         raise failure
+    for r in done:  # the other account's sync may have answered a question of this one
+        for c in [c for c in r["conflicts"] if c["kind"] == "account" and _broker_trades(c["holding_id"])]:
+            r["conflicts"].remove(c)
+            r["needs_review"].append(f"{c['ticker']} is in both your accounts: sync once more to "
+                                     f"add the {c['broker_account']} part")
     return {
         "synced": True, "env": accounts[0].env, "errors": errors,
         "positions_seen": sum(r["positions_seen"] for r in done),
@@ -840,7 +840,7 @@ def _sync_account(client: T212Client, account_type: str, default_book: str,
         owners[number] = account_type
     positions = client.get_positions()
     # Once the whole history has been stored, only new pages are needed.
-    marker = _full_history_key(account_type)
+    marker = repo.BROKER_HISTORY_KEY + account_type
     full = repo.get_meta(marker) == client.account_tag
 
     def known(parse, exists):
@@ -905,19 +905,23 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
     needs_review: list[str] = []
     conflicts: list[dict] = []
     split_lines: list[tuple[str, str]] = []  # settled later, by the share counts
+    # Shares the user typed in under the other account: {ticker: the question to ask}.
+    asking: dict[str, dict | None] = {}
+
+    def in_question(ticker: str) -> dict | None:
+        if ticker not in asking:
+            twin = _typed_elsewhere(ticker, account_type)
+            asking[ticker] = twin and {
+                "kind": "account", "holding_id": twin["id"], "ticker": ticker,
+                "account_type": twin["account_type"], "broker_account": account_type,
+                "yours": _tally(_typed_trades(twin["id"])), "broker": {"trades": 0, "shares": 0.0}}
+        return asking[ticker]
 
     def holding(ticker: str, name: str | None = None, currency: str | None = None) -> int:
         hid, created = _ensure_holding(
             ticker, name=name, currency=currency, default_book=default_book,
             account_type=account_type)
-        if created:
-            counts["holdings_created"] += 1
-            for other in _API_ACCOUNTS:
-                twin = repo.get_holding_by_ticker(ticker, other)
-                if twin and twin["id"] != hid and _typed_trades(twin["id"]):
-                    needs_review.append(
-                        f"{ticker} is in your Trading 212 {account_type}, and you typed it in "
-                        f"under {other}. If that is the same holding, delete yours")
+        counts["holdings_created"] += created
         return hid
 
     broker_shares: dict[int, float] = {}
@@ -928,9 +932,12 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
             if _raw_ticker(pos):
                 needs_review.append(f"your holding “{str(_raw_ticker(pos))[:30]}” (unknown kind of ticker)")
             continue
+        qty = parse_number(pos.get("quantity"))
+        if ask := in_question(ticker):
+            ask["broker"]["shares"] = round(ask["broker"]["shares"] + (qty or 0.0), 6)
+            continue
         hid = holding(ticker, inst.get("name"),
                       inst.get("currency") or inst.get("currencyCode"))
-        qty = parse_number(pos.get("quantity"))
         if qty is not None:
             broker_shares[hid] = broker_shares.get(hid, 0.0) + qty
 
@@ -946,12 +953,15 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
             parsed = None
         if parsed is None:
             counts["orders_skipped"] += 1
+        elif ask := in_question(parsed["ticker"]):
+            ask["broker"]["trades"] += 1
+            counts["orders_skipped"] += 1
         else:
             hid = holding(parsed["ticker"], parsed.get("name"), parsed.get("currency"))
             by_holding[hid].append(parsed)
 
     for hid, trades in by_holding.items():
-        conflict = _settle_typed_trades(hid, trades)
+        conflict = _settle_typed_trades(hid, trades, broker_shares.get(hid, 0.0))
         if conflict:
             conflicts.append(conflict)
             counts["orders_skipped"] += len(trades)
@@ -975,6 +985,12 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
             else:
                 counts["purchases_added" if o["side"] == "BUY" else "sales_added"] += 1
 
+    # The user's own record of a payment becomes the broker's, unless they hold the share
+    # at another broker as well, which pays the same dividend on the same day.
+    held_back = {c["holding_id"] for c in conflicts}
+    elsewhere = held_back | {h["id"] for h in repo.list_holdings() if _kept_both(h["id"])}
+    matched: list[dict] = []
+    alike: dict[str, list[str]] = defaultdict(list)
     # Oldest first, so equal payments pair up in order with the ones typed in.
     payments = []
     for raw in dividends:
@@ -983,13 +999,25 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
         except NeedsReview as exc:
             needs_review.append(str(exc))
             parsed = None
-        if parsed is None:
+        if parsed is None or in_question(parsed["ticker"]):
             counts["dividends_skipped"] += 1
         else:
             payments.append(parsed)
     for parsed in sorted(payments, key=lambda p: p["pay_date"] or ""):
+        hid, paid = holding(parsed["ticker"]), parsed["pay_date"]
+        mine = None
+        if paid and not repo.dividend_external_id_exists(parsed["external_id"]):
+            mine = repo.typed_record_of(hid, paid, parsed["amount_received_gbp"],
+                                        any_amount=hid in elsewhere)
+        if mine and hid in held_back:  # which it is depends on the answer
+            counts["dividends_skipped"] += 1
+            continue
+        if mine and hid in elsewhere:
+            alike[parsed["ticker"]].append(paid)
+        elif mine:
+            matched.append({**mine, "paid": paid, "now": parsed["amount_received_gbp"]})
         added = repo.insert_dividend_if_new(
-            holding_id=holding(parsed["ticker"]),
+            holding_id=hid,
             pay_date=parsed["pay_date"],
             amount_per_share=parsed["amount_per_share"],
             currency=parsed["currency"],
@@ -999,10 +1027,16 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
             amount_received_gbp=parsed["amount_received_gbp"],
             note="Trading 212",
             external_id=parsed["external_id"],
+            adopt=hid not in elsewhere,
             commit=False,
         )
         counts["dividends_added" if added is not None else "dividends_skipped"] += 1
-    repo.merge_doubled_dividends(account_type)
+    matched += repo.merge_doubled_dividends(account_type, elsewhere)
+    for ticker, days in alike.items():
+        many = f"{len(days)} dividends, the latest" if len(days) > 1 else "a dividend"
+        needs_review.append(
+            f"{ticker}: Trading 212 paid {many} on {max(days)}, near one you typed in, and both are "
+            "counted. If yours is the same money, delete it under Manage")
 
     # Interest the user typed in stays as it is: the broker's starts after it.
     typed = [i["paid_date"] for i in repo.list_interest(account_type) if not i["external_id"]]
@@ -1016,13 +1050,15 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
             added = repo.add_interest(account_type=account_type, note="Trading 212", **parsed)
             counts["interest_added"] += added is not None
 
-    held_back = {c["holding_id"] for c in conflicts}
+    conflicts += [q for q in asking.values() if q]
+    needs_review += _counted_twice(account_type)
     if broker_shares:  # what was bought there and isn't held any more has been sold
         for h in repo.list_holdings():
             if (h["account_type"] == account_type and h["id"] not in broker_shares
                     and not _typed_trades(h["id"]) and repo.list_purchases(holding_id=h["id"])):
                 broker_shares[h["id"]] = 0.0
     return {**counts, "needs_review": needs_review, "conflicts": conflicts,
+            "dividends_matched": _changed_by_matching(matched),
             "_split_lines": split_lines,
             "_broker_shares": {h: n for h, n in broker_shares.items() if h not in held_back}}
 
@@ -1038,6 +1074,66 @@ _MATCH_SHARES = 0.005
 
 def _choice_key(holding_id: int) -> str:
     return f"t212:trades:{holding_id}"
+
+
+def _apart_key(holding_id: int) -> str:
+    return f"t212:apart:{holding_id}"
+
+
+def _kept_both(holding_id: int) -> bool:
+    """Did the user say that they hold this at another broker as well?"""
+    return repo.get_meta(_choice_key(holding_id)) == "both"
+
+
+def _changed_by_matching(matched: list[dict]) -> list[dict]:
+    """The dividends the user typed whose amount is now the broker's, to tell them."""
+    out = []
+    for m in matched:
+        h = repo.get_holding(m["holding_id"]) or {}
+        if m["amount"] is not None and abs(m["amount"] - m["now"]) >= 0.02:
+            out.append({"ticker": h.get("ticker"), "account_type": h.get("account_type"),
+                        "pay_date": m["paid"], "was_gbp": round(m["amount"], 2),
+                        "now_gbp": round(m["now"], 2)})
+    return out
+
+
+def _broker_trades(holding_id: int) -> list[dict]:
+    """The holding's trades that came from the broker, as `_same_trade` wants them."""
+    return ([{**p, "side": "BUY", "trade_date": p["purchase_date"]}
+             for p in repo.list_purchases(holding_id=holding_id) if p["external_id"]]
+            + [{**s, "side": "SELL", "trade_date": s["sale_date"]}
+               for s in repo.list_sales(holding_id=holding_id) if s["external_id"]])
+
+
+def _typed_elsewhere(ticker: str, account_type: str) -> dict | None:
+    """The holding of a share that is new to this account and that the user typed in under
+    the other one. Nothing in the API can say whether that is a slip or a second holding,
+    so it is asked before anything is imported."""
+    if repo.get_holding_by_ticker(ticker, account_type):
+        return None
+    for other in _API_ACCOUNTS:
+        h = repo.get_holding_by_ticker(ticker, other)
+        if (h and _typed_trades(h["id"]) and not _broker_trades(h["id"])
+                and not repo.get_meta(_apart_key(h["id"]))):
+            return h
+    return None
+
+
+def _counted_twice(account_type: str) -> list[str]:
+    """Holdings here whose very trades are typed in under the other account too, as earlier
+    versions could leave them. Said at every sync until one of the two is gone."""
+    lines = []
+    everything = {(h["ticker"], h["account_type"]): h["id"] for h in repo.list_holdings()}
+    for (ticker, kind), hid in everything.items():
+        for other in _API_ACCOUNTS:
+            twin = everything.get((ticker, other))
+            if kind != account_type or other == kind or twin is None or repo.get_meta(_apart_key(twin)):
+                continue
+            mine, theirs = _typed_trades(twin), _broker_trades(hid)
+            if mine and not _broker_trades(twin) and all(any(_same_trade(m, t) for t in theirs) for m in mine):
+                lines.append(f"{ticker} is counted twice: the trades you typed in under {other} are "
+                             f"the ones Trading 212 has in your {kind}. Delete yours under {other}")
+    return lines
 
 
 def _typed_trades(holding_id: int) -> list[dict]:
@@ -1056,16 +1152,33 @@ def _same_trade(mine: dict, theirs: dict) -> bool:
     return a is None or b is None or abs((a - b).days) <= _MATCH_DAYS
 
 
-def _net_shares(trades: list[dict]) -> float:
-    return round(sum(t["shares"] if t["side"] == "BUY" else -t["shares"] for t in trades), 6)
+def _tally(trades: list[dict]) -> dict:
+    net = sum(t["shares"] if t["side"] == "BUY" else -t["shares"] for t in trades)
+    return {"trades": len(trades), "shares": round(net, 6)}
 
 
-def _settle_typed_trades(holding_id: int, broker: list[dict]) -> dict | None:
+def _are_the_missing_shares(holding_id: int, typed: list[dict], broker: list[dict],
+                            position: float) -> bool:
+    """Do these typed trades explain why the broker holds more, or fewer, shares than its
+    own trades add up to? Then they are a transfer or a spin-off, which its history leaves
+    out, and belong beside its trades."""
+    def total(trades: list[dict]) -> float:
+        def side(s: str, day: str) -> list[dict]:
+            return [{"shares": t["shares"], "price_per_share": 0.0, day: t.get("trade_date") or t.get("date")}
+                    for t in trades if t["side"] == s]
+        return splits.net_shares(*splits.restate(
+            side("BUY", "purchase_date"), side("SELL", "sale_date"), repo.list_splits(holding_id)))
+    theirs = [*_broker_trades(holding_id), *broker]
+    return abs(total(theirs + typed) - position) <= 1e-4 < abs(total(theirs) - position)
+
+
+def _settle_typed_trades(holding_id: int, broker: list[dict], position: float) -> dict | None:
     """Make room for the broker's trades in a holding the user has typed trades for.
 
-    If each typed trade is one of the broker's, it becomes that record, with the
-    broker's figures. If the user has chosen (see `choose_trades`), do that. If
-    neither, return the conflict to show; nothing of the holding is imported."""
+    A typed trade that is one of the broker's becomes that record, with the broker's
+    figures. Others may stay if they make the count equal the broker's (`position`), or if
+    the user has chosen (see `choose_trades`). Otherwise return the conflict to show;
+    nothing of the holding is imported."""
     mine = _typed_trades(holding_id)
     choice = repo.get_meta(_choice_key(holding_id))
     if not mine or choice == "both":
@@ -1076,24 +1189,25 @@ def _settle_typed_trades(holding_id: int, broker: list[dict]) -> dict | None:
             repo.delete_trade(t["side"], t["id"])
         repo.delete_meta(_choice_key(holding_id))
         return None
-    left = [o for o in broker if not repo.trade_external_id_exists(o["external_id"])]
-    pairs = []
+    new = [o for o in broker if not repo.trade_external_id_exists(o["external_id"])]
+    if not new:
+        return None
+    left, pairs, others = list(new), [], []
     for t in mine:
         match = next((o for o in left if _same_trade(t, o)), None)
         if match is None:
-            break
-        left.remove(match)
-        pairs.append((t, match))
-    if len(pairs) == len(mine):
+            others.append(t)
+        else:
+            left.remove(match)
+            pairs.append((t, match))
+    if not others or _are_the_missing_shares(holding_id, others, new, position):
         for t, o in pairs:
             repo.adopt_trade(t["side"], t["id"], o)
         return None
     h = repo.get_holding(holding_id) or {}
     return {
-        "holding_id": holding_id, "ticker": h.get("ticker"),
-        "account_type": h.get("account_type"),
-        "yours": {"trades": len(mine), "shares": _net_shares(mine)},
-        "broker": {"trades": len(broker), "shares": _net_shares(broker)},
+        "kind": "trades", "holding_id": holding_id, "ticker": h.get("ticker"),
+        "account_type": h.get("account_type"), "yours": _tally(mine), "broker": _tally(broker),
     }
 
 
@@ -1104,7 +1218,25 @@ def choose_trades(holding_id: int, use: str) -> None:
         raise ValueError("use must be broker or both")
     h = repo.get_holding(holding_id) or {}
     repo.set_meta(_choice_key(holding_id), use)
-    repo.delete_meta(_full_history_key(h.get("account_type") or ""))
+    repo.reread_broker_history(h.get("account_type") or "")
+    repo.commit()
+
+
+def choose_account(holding_id: int, use: str) -> None:
+    """Answer for a share typed in under one account that the broker has in the other.
+    "move": yours belongs in the broker's account. "apart": they are two holdings."""
+    h = repo.get_holding(holding_id) or {}
+    other = {"GIA": "ISA", "ISA": "GIA"}.get(h.get("account_type") or "")
+    if use not in ("move", "apart") or other is None:
+        raise ValueError("this holding can't be moved")
+    if use == "apart":
+        repo.set_meta(_apart_key(holding_id), "1")
+    else:
+        if (other not in synced_accounts() or _broker_trades(holding_id)
+                or repo.get_holding_by_ticker(h["ticker"], other)):
+            raise ValueError(f"{h['ticker']} can't be moved to your {other}: sync again to see why")
+        repo.update_holding(holding_id, {"account_type": other})
+    repo.reread_broker_history(other)
     repo.commit()
 
 
@@ -1118,7 +1250,7 @@ def _reconcile(broker_shares: dict[int, float]) -> tuple[list[dict], list[dict]]
         if abs(held - broker) <= 1e-4:
             continue
         holding = repo.get_holding(hid) or {}
-        found = [] if _typed_trades(hid) else splits.explaining(hid, broker)
+        found = [] if _kept_both(hid) else splits.explaining(hid, broker)
         for s in found:
             recorded.append({"ticker": holding.get("ticker"), "account_type": holding.get("account_type"),
                              **splits.record(holding, s["split_date"], s["new_shares"],

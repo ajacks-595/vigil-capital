@@ -86,7 +86,8 @@ def test_migrated_history_is_what_the_chart_asks_for(tmp_path):
 
 def test_restoring_an_old_backup_keeps_the_chart(live):
     snaps = [{"date": D(-i), "total_value_gbp": 5.0, "created_at": "x"} for i in (3, 2, 1)]
-    ok(live.post("/api/restore", json={"version": 1, "tables": {"snapshots": snaps}}))
+    ok(live.post("/api/restore", json={"version": 1, "tables": {
+        "holdings": [], "purchases": [], "sales": [], "dividends": [], "snapshots": snaps}}))
     assert len(ok(live.get("/api/snapshots?days=0&book=dividend"))) == 3
 
 

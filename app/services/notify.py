@@ -148,8 +148,10 @@ def notify_alerts(holdings: list[dict]) -> None:
             return
         pending = []
         for h in holdings:
-            state = h.get("alert_state")
-            if state not in _ALERTABLE:
+            state, split = h.get("alert_state"), h.get("split_waiting")
+            if split:
+                state = f"split:{split['split_date']}"
+            elif state not in _ALERTABLE:
                 continue
             key = f"notified:{h.get('id')}:{h.get('ticker')}:{state}"
             entry = cache.get_entry(key)
@@ -158,6 +160,13 @@ def notify_alerts(holdings: list[dict]) -> None:
             # Claim the slot now so concurrent page loads don't double-send;
             # the worker extends it to 24h once the message is delivered.
             cache.set_value(key, {"sent": False}, _RETRY_TTL)
+            if split:
+                pending.append((key, (
+                    f"Vigil Capital — {h.get('ticker')} ({h.get('account_type') or 'GIA'}): "
+                    f"share split, {split['new_shares']:g} for {split['old_shares']:g}, on "
+                    f"{split['split_date']}. Record it in Vigil, or sync Trading 212: until then "
+                    "your shares, target and stop-loss are the old ones, and alerts wait.")))
+                continue
             label = ("🎯 target hit" if state == "target_hit"
                      else "🛑 stop-loss breached")
             unit = h.get("quote_currency") or h.get("currency")

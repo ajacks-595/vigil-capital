@@ -151,6 +151,7 @@ def build_portfolio(book: str | None = None) -> dict:
         h["ticker"] for h in holdings
         if not position_is_closed(purchases_by.get(h["id"], []),
                                   sales_by.get(h["id"], []))])
+    _keep_quote_currencies(holdings, market_map)
     fx = get_fx([m.get("currency") for m in market_map.values()]
                 + [h.get("currency") for h in everything]
                 + [d.get("currency") for ds in dividends_by.values() for d in ds])
@@ -165,10 +166,36 @@ def build_portfolio(book: str | None = None) -> dict:
             [h for h in everything if h.get("account_type") not in TAX_FREE_ACCOUNTS],
             purchases_by, dividends_by, {}, fx, settings,
             sales_by_holding=sales_by, interest=interest)["tax_years"]
+    _hold_alerts_for_splits(data["holdings"], {h["id"]: h for h in holdings}, purchases_by)
     data["book_counts"] = repo.count_holdings_by_book()
     tickers = Counter(h["ticker"] for h in everything)
     data["in_two_accounts"] = sorted(t for t, n in tickers.items() if n > 1)
     return data
+
+
+def _keep_quote_currencies(holdings: list[dict], market_map: dict[str, dict]) -> None:
+    """Store the currency Yahoo quotes. One added while Yahoo was away has a guess."""
+    changed = False
+    for h in holdings:
+        quoted = market_map.get(h["ticker"], {}).get("currency")
+        if quoted and quoted != h["currency"]:
+            repo.set_holding_currency(h["id"], quoted)
+            h["currency"], changed = quoted, True
+    if changed:
+        repo.commit()
+
+
+def _hold_alerts_for_splits(computed: list[dict], stored: dict[int, dict],
+                            purchases_by: dict) -> None:
+    """A split that isn't recorded yet looks like a crash, or a boom: the price is for new
+    shares, the target and stop-loss for old ones. Such an alert is held, and the holding
+    gets `split_waiting` instead."""
+    for h in computed:
+        h["split_waiting"] = None
+        if h["alert_state"] in ("target_hit", "stop_breached"):
+            h["split_waiting"] = splits.waiting(stored[h["id"]], purchases_by.get(h["id"], []))
+            if h["split_waiting"]:
+                h["alert_state"] = "none"
 
 
 def build_realised(book: str = "all", timeframe: str = "all") -> dict:
@@ -311,12 +338,24 @@ def dividends_awaiting_confirmation(book: str | None) -> list[dict]:
     return out
 
 
+def _rates_on(days: set[str]) -> dict[str, float | None]:
+    """{day: pounds per dollar that day}. Today's rate stands in for the last week, which
+    may have no closing rate yet, and for a record with no date."""
+    recent = (today_utc() - timedelta(days=7)).isoformat()
+    past = sorted(d for d in days if d and d < recent)
+    found = map_in_app_context(fx_service.get_fx_on_date, past,
+                               needs_io=lambda d: not cache.is_fresh(f"fxdate:{d}"))
+    return {**dict.fromkeys(days, fx_service.get_fx()["gbp_per_usd"]),
+            **dict(zip(past, found, strict=True))}
+
+
 def dividends_before_tax() -> list[dict]:
     """Received dividends that look like the amount before foreign tax, newest first.
 
     Until 2026-12-29 Vigil suggested the gross amount when recording a payment, so a
     US dividend confirmed as suggested was too high by the tax. The broker's own
-    records are never questioned, nor is one whose tax has been settled."""
+    records are never questioned, nor is one whose tax has been settled, nor one in
+    dollars from a day whose exchange rate isn't known: today's rate would mislead."""
     today = today_utc()
     holdings = {h["id"]: h for h in repo.list_holdings()}
     us_tax = us_tax_pct()
@@ -333,6 +372,7 @@ def dividends_before_tax() -> list[dict]:
                 for a in repo.list_dividends(source="yfinance")
                 } if any(d.get("amount_per_share") is None for d in rows) else {}
     out = []
+    day_rates = _rates_on({str(d.get("pay_date") or d.get("ex_date") or "") for d in rows})
     for d in rows:
         h, pct = holdings[d["holding_id"]], taxed[d["holding_id"]]
         on = parse_date(d.get("ex_date")) or parse_date(d.get("pay_date"))
@@ -342,7 +382,14 @@ def dividends_before_tax() -> list[dict]:
         announced = d
         if d.get("amount_per_share") is None and d.get("ex_date"):
             announced = schedule.get((h["id"], d["ex_date"]), d)
-        gross = _gross_gbp(announced, h, shares or 0, fx)
+        paid_in = (announced.get("currency") or h.get("currency") or "USD").upper()
+        if paid_in == "USD":
+            rate = day_rates.get(str(d.get("pay_date") or d.get("ex_date") or ""))
+            if rate is None:
+                continue
+            gross = _gross_gbp(announced, h, shares or 0, {**fx, "gbp_per_usd": rate})
+        else:
+            gross = _gross_gbp(announced, h, shares or 0, fx)
         got = d["amount_received_gbp"]
         if gross and looks_before_tax(got, gross, pct):
             out.append({

@@ -25,9 +25,8 @@ from . import market
 logger = logging.getLogger(__name__)
 
 
-# A meta result built without Yahoo's `info` (rate-limited or down) lacks the
-# currency, sector and upcoming dates; cache it only briefly so the next load
-# retries instead of serving the degraded result for the full 6-hour TTL.
+# When Yahoo answered only in part (rate-limited or down), keep the result briefly, so
+# the next load retries instead of serving it for the full 6-hour TTL.
 DEGRADED_META_TTL = 10 * 60
 
 
@@ -35,14 +34,37 @@ def _ttl_seconds() -> int:
     return get_setting_int("dividend_cache_minutes", 360) * 60
 
 
+def _fetch_meta(symbol: str, key: str) -> dict:
+    """What Yahoo says now, with the last good answer in place of anything it failed to
+    say. Half an answer used to replace a whole one, and the yearly income and the
+    expected dividends went with it."""
+    new = market.fetch_dividend_meta(symbol)
+    last = (cache.get_entry(key) or {}).get("value") or {}
+    # Its history then is the proof, or was already missing from the last answer.
+    paid_before = bool(last.get("history")) or bool(last and _is_partial(last)
+                                                    and last.get("last_amount_per_share"))
+    if not new.get("history") and paid_before:  # an empty list is a failure too, then
+        new = {**new, "history": None, **{k: last.get(k) for k in ("last_amount_per_share", "frequency")}}
+        if new.get("annual_dividend_usd") is None:
+            new.update({k: last.get(k) for k in ("annual_dividend_usd", "annual_dividend_source")})
+    if new.get("info_ok") is False and last:
+        kept = ("history", "last_amount_per_share", "frequency", "info_ok")
+        new = {**last, **{k: new.get(k) for k in kept}}
+    return new
+
+
+def _is_partial(meta: dict) -> bool:
+    return meta.get("info_ok") is False or (
+        meta.get("history", ()) is None and meta.get("last_amount_per_share") is not None)
+
+
 def get_meta(symbol: str) -> dict:
     symbol = symbol.upper()
     key = f"divmeta:{symbol}"
     try:
-        result = cache.cached_call(
-            key, _ttl_seconds(), lambda: market.fetch_dividend_meta(symbol))
+        result = cache.cached_call(key, _ttl_seconds(), lambda: _fetch_meta(symbol, key))
         out = dict(result["value"])
-        if result["source"] == "live" and out.get("info_ok") is False:
+        if result["source"] == "live" and _is_partial(out):
             cache.set_value(key, result["value"],
                             min(DEGRADED_META_TTL, _ttl_seconds()))
         out["stale"] = result["stale"]
@@ -85,7 +107,7 @@ def sync_holding(holding_id: int, symbol: str,
     symbol = symbol.upper()
     meta = get_meta(symbol)
     fetched = get_history(symbol, meta)
-    complete = fetched is not None and not meta["stale"] and meta.get("info_ok", True)
+    complete = fetched is not None and not meta["stale"] and not _is_partial(meta)
     history = fetched or []
     frequency = meta.get("frequency")
     if meta.get("country"):  # kept, so the tax rate doesn't depend on Yahoo being up
@@ -129,7 +151,8 @@ def sync_holding(holding_id: int, symbol: str,
                     currency=currency, frequency=frequency, status="announced",
                     commit=False)
                 touched += 1
-        else:
+        elif history or up_ex > datetime.now(timezone.utc).date().isoformat():
+            # (Without the history, a date that has passed may have a real amount here.)
             # A genuinely future ex-date: project the amount. Prefer the regular
             # per-period rate (annual / cadence) over the last payment, which may
             # have been a special/supplemental or a cut.

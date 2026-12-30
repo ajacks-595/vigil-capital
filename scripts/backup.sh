@@ -9,8 +9,8 @@
 #   VIGIL_BACKUP_DIR        where to keep backups  (default ~/backups/vigil-capital/daily)
 #   VIGIL_BACKUP_KEEP_DAYS  days of history        (default 30)
 #
-# Exits non-zero (and keeps nothing) if the download fails or the file isn't a
-# complete backup, so a broken run never replaces a good one.
+# Exits non-zero (and keeps nothing) if the download fails, or the file isn't a
+# complete backup or has no holdings, so a bad run never replaces a good one.
 set -euo pipefail
 
 url="${VIGIL_URL:-http://127.0.0.1:8765}"
@@ -41,6 +41,8 @@ required = {"holdings", "purchases", "sales", "dividends", "settings", "snapshot
 missing = required - set(tables)
 if missing:
     sys.exit(f"backup is missing tables: {sorted(missing)}")
+if not tables["holdings"]:
+    sys.exit("backup has no holdings, so it isn't kept: in time it would replace the good ones")
 print("rows:", {name: len(rows) for name, rows in sorted(tables.items())})
 PY
 

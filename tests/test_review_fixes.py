@@ -196,9 +196,10 @@ def test_settings_blank_numeric_is_ignored(client):
 
 def test_restore_rejects_orphans_atomically(client):
     add_holding(client, "MAIN")
-    backup = {"version": 1, "tables": {"holdings": [], "purchases": [{
-        "id": 1, "holding_id": 999, "shares": 1, "price_per_share": 1,
-        "price_currency": "GBP", "fees": 0, "created_at": "x"}]}}
+    backup = client.get("/api/backup").get_json()
+    backup["tables"]["purchases"].append({
+        "id": 99, "holding_id": 999, "shares": 1, "price_per_share": 1,
+        "price_currency": "GBP", "fees": 0, "created_at": "x"})
     r = client.post("/api/restore", json=backup)
     assert r.status_code == 400 and "missing holding" in r.get_json()["error"]
     # Nothing changed: the original holding is still there.
@@ -206,11 +207,13 @@ def test_restore_rejects_orphans_atomically(client):
 
 
 def test_restore_type_checks_and_reseeds_settings(client):
-    bad = {"version": 1, "tables": {"holdings": [{
+    rest = {"purchases": [], "sales": [], "dividends": []}
+    bad = {"version": 1, "tables": {**rest, "holdings": [{
         "id": 1, "ticker": "MAIN", "currency": "USD", "account_type": "GIA",
         "alert_threshold_pct": "<b>5</b>", "created_at": "x", "updated_at": "x"}]}}
-    assert client.post("/api/restore", json=bad).status_code == 400
-    good = {"version": 1, "tables": {"holdings": [{
+    r = client.post("/api/restore", json=bad)
+    assert r.status_code == 400 and "alert_threshold_pct" in r.get_json()["error"]
+    good = {"version": 1, "tables": {**rest, "holdings": [{
         "id": 1, "ticker": "main", "currency": "USD", "account_type": "GIA",
         "alert_threshold_pct": 5, "created_at": "x", "updated_at": "x"}]}}
     assert client.post("/api/restore", json=good).status_code == 200

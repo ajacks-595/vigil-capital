@@ -541,6 +541,7 @@ def test_export_holdings_csv_includes_book_and_legacy_restore(client):
                 "created_at": "2026-01-01T00:00:00Z",
                 "updated_at": "2026-01-01T00:00:00Z",
             }],
+            "purchases": [], "sales": [], "dividends": [],
         },
     }
     assert client.post("/api/restore", json=legacy_backup).status_code == 200

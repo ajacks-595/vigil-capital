@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 
 _CACHE_SECONDS = 60 * 60 * 24
 _SAME_SPLIT_DAYS = 3  # sources can differ on the day by a weekend
+# How long a split nobody has recorded can explain a target hit or a stop breached, and how
+# old Yahoo's list may be when that is the question.
+_WAITING_DAYS = 14
+_WAITING_LIST_SECONDS = 60 * 60
 
 
 class SplitError(ValueError):
@@ -106,6 +110,25 @@ def _unrecorded(holding: dict, purchases: list[dict]) -> list[dict]:
             and not any(k and abs((on - k).days) <= _SAME_SPLIT_DAYS for k in known)]
 
 
+def _levels_are_older(holding: dict, split_day: date) -> bool:
+    """Were the target and stop-loss set before that day? The holding's last edit says so:
+    one made since then was made at the new price."""
+    edited = parse_date((holding.get("updated_at") or "")[:10])
+    return edited is not None and edited < split_day
+
+
+def waiting(holding: dict, purchases: list[dict]) -> dict | None:
+    """A split of the last days that isn't recorded here yet, so that the price is for new
+    shares while the target and stop-loss are for old ones."""
+    entry = cache.get_entry(_cache_key(holding["ticker"]))
+    if entry and entry["age_seconds"] > _WAITING_LIST_SECONDS:
+        cache.expire(_cache_key(holding["ticker"]))
+    since = _today() - timedelta(days=_WAITING_DAYS)
+    return next((s for s in _unrecorded(holding, purchases)
+                 if (on := parse_date(s["split_date"])) and on >= since
+                 and _levels_are_older(holding, on)), None)
+
+
 def explaining(holding_id: int, broker_shares: float) -> list[dict]:
     """The published splits that turn this holding's count into the broker's, if any do:
     all the unrecorded ones together, else one alone."""
@@ -155,10 +178,13 @@ def suggestions() -> list[dict]:
 # --------------------------------------------------------------------------- #
 
 def record(holding: dict, split_date: str, new_shares: float, old_shares: float, *,
-           source: str = "manual", ignore: bool = False, adjust_levels: bool = False) -> dict:
+           source: str = "manual", ignore: bool = False, adjust_levels: bool | None = None) -> dict:
     """Add a split. `ignore` only notes that the user's figures already allow for it.
-    `adjust_levels` restates the target and stop-loss as well."""
+    The target and stop-loss are restated too, if they were set before the split, or as
+    `adjust_levels` says. The result has their new values, None where unchanged, and
+    `levels_kept` when there were some and they were left alone."""
     hid, on = holding["id"], parse_date(split_date)
+    levels: dict = {}
     if on is None or on > _today() + timedelta(days=1):
         raise SplitError("enter the day of the split, once it has happened")
     if new_shares == old_shares:
@@ -176,7 +202,7 @@ def record(holding: dict, split_date: str, new_shares: float, old_shares: float,
             raise SplitError("you would then have sold more shares than you held: check the day "
                              "and the numbers")
         _keep_shares_paid_on(hid, on, *restate(purchases, sales, have))
-        if adjust_levels:
+        if _levels_are_older(holding, on) if adjust_levels is None else adjust_levels:
             levels = {k: round(holding[k] * old_shares / new_shares, 4)
                       for k in ("target_price", "stop_loss") if holding.get(k)}
             if levels:
@@ -184,7 +210,10 @@ def record(holding: dict, split_date: str, new_shares: float, old_shares: float,
         cache.clear_prefix(f"divsync:{holding['ticker']}:")  # past amounts are restated too
     sid = repo.create_split(holding_id=hid, split_date=split_date, new_shares=new_shares,
                             old_shares=old_shares, applied=not ignore, source=source)
-    return repo.get_split(sid) or {}
+    return {**(repo.get_split(sid) or {}), "target_price": levels.get("target_price"),
+            "stop_loss": levels.get("stop_loss"),
+            "levels_kept": not ignore and not levels
+                           and bool(holding.get("target_price") or holding.get("stop_loss"))}
 
 
 def _keep_shares_paid_on(holding_id: int, split_day: date, purchases: list[dict],

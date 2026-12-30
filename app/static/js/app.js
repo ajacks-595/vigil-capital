@@ -377,7 +377,16 @@ function renderSwingPnl(active) {
   applyWidths(box);
 }
 
+function alertPill(h) {
+  if (h.split_waiting) {
+    return `<span class="alert-pill split_waiting" title="The price is for new shares, your target and stop-loss for old ones. Record the split, or sync Trading 212.">${splitText(h.split_waiting)} split</span>`;
+  }
+  return h.alert_state && h.alert_state !== "none"
+    ? `<span class="alert-pill ${esc(h.alert_state)}">${ALERT_LABEL[h.alert_state] || "—"}</span>` : "";
+}
+
 function renderProximity(h) {
+  if (h.split_waiting) return `<div class="prox-cell">${alertPill(h)}</div>`;
   const bar = proximityBar(h.range_position_pct, h.alert_state);
   const parts = [];
   if (h.target_distance_pct != null) {
@@ -390,9 +399,7 @@ function renderProximity(h) {
       ? "stop hit"
       : `${num(h.stop_distance_pct, 1)}% above stop`);
   }
-  const pill = h.alert_state && h.alert_state !== "none"
-    ? `<span class="alert-pill ${esc(h.alert_state)}">${ALERT_LABEL[h.alert_state] || "—"}</span>`
-    : "";
+  const pill = alertPill(h);
   if (!bar && !parts.length && !pill) return `<span class="muted">—</span>`;
   return `
     <div class="prox-cell">
@@ -421,7 +428,6 @@ function renderSwingHoldings(p) {
   }
   body.innerHTML = active.map((h) => {
     const acct = acctBadge(h.account_type);
-    const staleMark = h.price_stale ? ` <span class="muted" title="cached price">∗</span>` : "";
     const isAged = h.days_held != null && h.days_held >= 14;
     const daysHtml = h.days_held != null
       ? `<span class="days-pill${isAged ? " aged" : ""}" title="${isAged ? "Held 14+ days: review the reason for the trade" : `Opened ${esc(h.opened_date || "")}`}">${isAged ? icon("warn") : ""}${h.days_held}d</span>`
@@ -436,7 +442,7 @@ function renderSwingHoldings(p) {
       </td>
       ${cell("Shares", shares(h.shares))}
       ${cell("Average cost", gbp(h.avg_cost_gbp_per_share, 4) + fxMark(h))}
-      ${cell("Price", nativePrice(h.current_price_usd, h.quote_currency) + staleMark)}
+      ${cell("Price", nativePrice(h.current_price_usd, h.quote_currency) + staleMark(h))}
       ${cell("Value", gbp(h.current_value_gbp), "num cell-value")}
       ${cell("Open profit", `<div class="dual">${signed(h.price_gain_gbp, gbp)}<small>${signedPct(h.price_gain_pct)}</small></div>`)}
       ${cell("Held", daysHtml)}
@@ -669,14 +675,12 @@ function renderHoldings(p) {
   body.innerHTML = p.holdings.map((h) => {
     const acct = acctBadge(h.account_type);
     const sold = (h.shares || 0) === 0 && (h.closed_trades_count || 0) > 0;
-    const alert = h.alert_state && h.alert_state !== "none"
-      ? `<span class="alert-pill ${esc(h.alert_state)}">${ALERT_LABEL[h.alert_state] || "—"}</span>` : "";
+    const alert = alertPill(h);
     const soldBadge = sold
       ? ` <span class="badge closed" title="Position closed: see Money made">Sold</span>` : "";
     const yoc = h.yield_on_cost_pct == null ? "—"
       : `<span class="${h.beats_mortgage ? "beat" : "miss"}">${num(h.yield_on_cost_pct)}%</span>`;
     const yov = h.yield_on_value_pct == null ? "—" : `${num(h.yield_on_value_pct)}%`;
-    const staleMark = h.price_stale ? ` <span class="muted" title="cached price">∗</span>` : "";
     return `
     <tr role="row" class="row-alert-${esc(h.alert_state)}${sold ? " row-sold" : ""}">
       <td role="cell" class="cell-id">
@@ -688,7 +692,7 @@ function renderHoldings(p) {
       </td>
       ${cell("Shares", shares(h.shares))}
       ${cell("Average cost", gbp(h.avg_cost_gbp_per_share, 4) + fxMark(h))}
-      ${cell("Price", nativePrice(h.current_price_usd, h.quote_currency) + staleMark)}
+      ${cell("Price", nativePrice(h.current_price_usd, h.quote_currency) + staleMark(h))}
       <td role="cell" class="num spark" data-l="30 days" data-spark="${esc(h.ticker)}"></td>
       ${cell("Value", `<div class="dual">${gbp(h.current_value_gbp)}<small class="muted">${sold ? "sold" : pct(h.allocation_pct, 1)}</small></div>`, "num cell-value")}
       ${cell("Price gain", `<div class="dual">${signed(h.price_gain_gbp, gbp)}<small>${signedPct(h.price_gain_pct)}</small></div>`)}
@@ -730,12 +734,21 @@ function renderBenchmarks(p) {
         <span class="bval">${pct(s.blended_yield_on_value_pct)}</span></li>`;
 }
 
+// A moment: the time alone if it was today, else with its day.
+function moment(iso) {
+  const t = new Date(iso || "");
+  if (isNaN(t)) return "";
+  const time = t.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  return t.toDateString() === new Date().toDateString() ? time : `${shortDate(iso)}, ${time}`;
+}
+const staleMark = (h) => h.price_stale
+  ? ` <span class="muted" title="${esc(h.price_as_of ? `Price from ${moment(h.price_as_of)}` : "Cached price")}">∗</span>` : "";
+
 function renderStatus(p) {
-  const s = p.summary;
-  const t = new Date(s.as_of);
-  const time = isNaN(t) ? "" : t.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const s = p.summary, old = s.stale_prices || [];
+  const from = moment(s.prices_as_of).split(", ")[0];  // an older day needs no time
   el("status-line").innerHTML =
-    `Updated ${esc(time)}<span class="status-fx">, $1 is £${num(s.fx_gbp_per_usd, 4)}</span>`;
+    `${from ? `<span title="When Yahoo was last asked">Prices from ${esc(from)}</span>` : ""}<span class="status-fx">${from ? ", " : ""}$1 is £${num(s.fx_gbp_per_usd, 4)}</span>`;
   const banner = el("alert-banner");
   if (s.values_incomplete) {
     banner.hidden = false;
@@ -749,7 +762,11 @@ function renderStatus(p) {
   } else if (s.prices_stale || s.fx_stale) {
     banner.hidden = false;
     banner.className = "banner warn";
-    banner.textContent = "Showing cached data — a live market fetch was unavailable. Try Refresh.";
+    const oldest = moment(old.map((r) => r.as_of).sort()[0]);
+    banner.textContent = old.length
+      ? `Yahoo didn't answer for ${old.length > 4 ? `${old.length} holdings` : old.map((r) => r.ticker).join(", ")}, so ${
+        old.length === 1 ? "its price is" : "some prices are"} from ${oldest}. Try Refresh.`
+      : "The exchange rate couldn't be updated, so the last one is used. Try Refresh.";
   } else {
     banner.hidden = true;
   }
@@ -795,6 +812,10 @@ async function loadBeforeTax() {
 }
 
 const splitText = (s) => `${num(s.new_shares, 4).replace(/\.?0+$/, "")} for ${num(s.old_shares, 4).replace(/\.?0+$/, "")}`;
+
+// What a new split did to the target and stop-loss, to add to a sentence.
+const splitLevels = (s) => s.target_price || s.stop_loss ? "; target and stop-loss changed to match"
+  : s.levels_kept ? "; check your target and stop-loss, which weren't changed" : "";
 
 // Splits that Yahoo lists and the user hasn't settled.
 async function loadSplits() {
@@ -1541,7 +1562,7 @@ async function openManage(holdingId) {
       </div>
       <div class="row2">
         <div class="field"><label>First day as new shares</label><input name="split_date" type="date" max="${todayISO()}" required></div>
-        ${h.target_price || h.stop_loss ? `<label class="check"><input type="checkbox" name="adjust_levels"> Change the target and stop-loss to match</label>` : ""}
+        ${h.target_price || h.stop_loss ? `<p class="hint">Your target and stop-loss change to match, unless you've edited this holding since that day.</p>` : ""}
       </div>
       <div class="form-error" data-err></div>
       <div class="actions"><button type="submit" class="btn btn-sm">+ Record split</button></div>
@@ -1561,7 +1582,7 @@ async function openManage(holdingId) {
       <tbody>${dividendRows(detail.dividends)}</tbody></table>
     <form data-form="dividend-add" data-id="${h.id}" class="subform">
       <div class="row2">
-        <div class="field"><label>Pay date</label><input name="pay_date" type="date" value="${todayISO()}"></div>
+        <div class="field"><label>Pay date</label><input name="pay_date" type="date" required></div>
         <div class="field"><label>Ex-dividend date (optional)</label><input name="ex_date" type="date"></div>
       </div>
       <div class="field"><label>£ actually received</label><input name="amount_received_gbp" type="number" step="any" min="0"></div>
@@ -1707,8 +1728,8 @@ async function submitForm(form) {
       await api("POST", `/api/holdings/${id}/sales`, d);
       toast("Sale recorded"); await loadActiveTab(); openManage(id);
     } else if (kind === "split-add") {
-      await api("POST", `/api/holdings/${id}/splits`, { ...d, adjust_levels: !!d.adjust_levels });
-      toast("Split recorded"); await loadActiveTab(); openManage(id);
+      const made = await api("POST", `/api/holdings/${id}/splits`, d);
+      toast(`Split recorded${splitLevels(made)}`); await loadActiveTab(); openManage(id);
     } else if (kind === "dividend-add") {
       await api("POST", `/api/holdings/${id}/dividends`, d);
       toast("Dividend recorded"); await loadActiveTab(); openManage(id);
@@ -1793,32 +1814,42 @@ async function doRestore() {
 // What the sync couldn't settle by itself, for the user to look at.
 function showT212Issues(r) {
   const review = (r && r.needs_review) || [], off = (r && r.mismatches) || [];
-  const both = (r && r.conflicts) || [], failed = (r && r.errors) || [], split = (r && r.splits) || [];
-  if (!review.length && !off.length && !both.length && !failed.length && !split.length) return false;
+  const asked = (r && r.conflicts) || [], failed = (r && r.errors) || [], split = (r && r.splits) || [];
+  const both = asked.filter((c) => c.kind === "trades"), where = asked.filter((c) => c.kind === "account");
+  const paid = (r && r.dividends_matched) || [];
+  if (![review, off, asked, failed, split, paid].some((x) => x.length)) return false;
   const count = (t) => `${shares(t.shares)} shares in ${t.trades} trade${t.trades === 1 ? "" : "s"}`;
-  const check = review.length + off.length + both.length + failed.length;
+  const check = review.length + off.length + asked.length + failed.length;
+  const choice = (c, about, [no, noText], [yes, yesText]) => `
+      <div class="choice">
+        <p><strong>${esc(c.ticker)}</strong> ${acctBadge(c.account_type)}</p>
+        <p class="hint">${about}</p>
+        <div class="actions">
+          <button type="button" class="btn btn-sm" data-action="trades-source" data-id="${c.holding_id}" data-use="${no}" data-ticker="${esc(c.ticker)}">${noText}</button>
+          <button type="button" class="btn btn-sm btn-primary" data-action="trades-source" data-id="${c.holding_id}" data-use="${yes}" data-ticker="${esc(c.ticker)}">${yesText}</button>
+        </div>
+      </div>`;
   openModal(check ? "Trading 212: please check" : "Trading 212 synced", `
     ${split.length ? `<div class="section-title">Share splits recorded</div>
-      <ul class="plain-list">${split.map((s) => `<li>${esc(s.ticker)}, ${splitText(s)} on ${fullDate(s.split_date)}</li>`).join("")}</ul>
+      <ul class="plain-list">${split.map((s) => `<li>${esc(s.ticker)}, ${splitText(s)} on ${fullDate(s.split_date)}${splitLevels(s)}</li>`).join("")}</ul>
       <p class="hint">With these, your share counts match Trading 212's. You can remove one under Manage.</p>` : ""}
     ${failed.length ? `<div class="section-title">Couldn't be synced</div>
       <ul class="plain-list">${failed.map((f) => `<li>${esc(ACCOUNT_LABEL[f.account_type])}: ${esc(f.error)}</li>`).join("")}</ul>` : ""}
     ${both.length ? `<div class="section-title">Trades you typed in</div>
       <p class="hint">Trading 212's trades for these don't line up with yours, so nothing was imported for them: adding both would count the same shares twice.</p>
-      ${both.map((c) => `
-      <div class="choice">
-        <p><strong>${esc(c.ticker)}</strong> ${acctBadge(c.account_type)}</p>
-        <p class="hint">Yours: ${count(c.yours)}. Trading 212: ${count(c.broker)}.</p>
-        <div class="actions">
-          <button type="button" class="btn btn-sm" data-action="trades-source" data-id="${c.holding_id}" data-use="both" data-ticker="${esc(c.ticker)}">Keep both</button>
-          <button type="button" class="btn btn-sm btn-primary" data-action="trades-source" data-id="${c.holding_id}" data-use="broker" data-ticker="${esc(c.ticker)}">Use Trading 212's</button>
-        </div>
-      </div>`).join("")}` : ""}
+      ${both.map((c) => choice(c, `Yours: ${count(c.yours)}. Trading 212: ${count(c.broker)}.`,
+        ["both", "Keep both"], ["broker", "Use Trading 212's"])).join("")}` : ""}
+    ${where.length ? `<div class="section-title">Which account?</div>
+      <p class="hint">You typed these in under one account and Trading 212 has them in the other. Nothing was imported for them, in case they're the same shares.</p>
+      ${where.map((c) => choice(c, `Yours: ${count(c.yours)}, under ${esc(ACCOUNT_LABEL[c.account_type])}. Trading 212: ${shares(c.broker.shares)} shares now, in your ${esc(ACCOUNT_LABEL[c.broker_account])}.`,
+        ["apart", "I hold both"], ["move", `Move mine to ${c.broker_account === "ISA" ? "the ISA" : "Invest"}`])).join("")}` : ""}
+    ${paid.length ? `<div class="section-title">Dividends you had typed in</div>
+      <ul class="plain-list">${paid.map((d) => `<li>${esc(d.ticker)}, paid ${fullDate(d.pay_date)}: ${gbp(d.was_gbp)} is now ${gbp(d.now_gbp)}, as Trading 212 paid it</li>`).join("")}</ul>` : ""}
     ${off.length ? `<div class="section-title">Share counts that differ</div>
       <table class="subtable"><thead><tr><th>Ticker</th><th>Vigil</th><th>Trading 212</th></tr></thead>
         <tbody>${off.map((m) => `<tr><td>${esc(m.ticker)}</td><td>${shares(m.vigil_shares)}</td><td>${shares(m.broker_shares)}</td></tr>`).join("")}</tbody></table>
       <p class="hint">Usually shares from a spin-off or merger, a transfer in, or shares you also hold elsewhere.</p>` : ""}
-    ${review.length ? `<div class="section-title">Not imported — add under Manage if needed</div>
+    ${review.length ? `<div class="section-title">Not imported, or needs a look</div>
       <ul class="plain-list">${review.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
     <div class="actions"><button type="button" class="btn btn-primary" data-action="close-modal">OK</button></div>`);
   return true;
@@ -1856,9 +1887,13 @@ async function doSyncT212() {
 
 async function chooseTrades(btn) {
   const { id, use, ticker } = btn.dataset;
-  if (!confirm(use === "broker"
-    ? `Replace the trades you typed for ${ticker} with Trading 212's? Your target, notes and dividends stay.`
-    : `Keep your ${ticker} trades and add Trading 212's to them? Choose this only if you hold ${ticker} somewhere else as well.`)) return;
+  const ask = {
+    broker: `Replace the trades you typed for ${ticker} with Trading 212's? Your target, notes and dividends stay.`,
+    both: `Keep your ${ticker} trades and add Trading 212's to them? Choose this only if you hold ${ticker} somewhere else as well.`,
+    move: `Move your ${ticker} holding to the account Trading 212 has it in, with its target, notes and dividends?`,
+    apart: `Keep your ${ticker} holding and add Trading 212's beside it? Choose this only if you hold ${ticker} in both accounts.`,
+  }[use];
+  if (!confirm(ask)) return;
   document.querySelectorAll("[data-action=trades-source]").forEach((b) => { b.disabled = true; });
   try {
     const r = await api("PUT", `/api/holdings/${id}/trades-source`, { use });
@@ -2013,7 +2048,9 @@ document.addEventListener("click", async (e) => {
     case "close-modal": closeModal(); break;
     case "toggle-export": showExportMenu(menu.hidden); break;
     case "delete-holding":
-      if (confirm("Delete this holding and all its tranches & dividends?")) {
+      if (confirm("Delete this holding and all its tranches & dividends?"
+        + ([...state.managing.purchases, ...state.managing.dividends].some((x) => x.external_id)
+          ? " The next sync will add back what Trading 212 has." : ""))) {
         try { await api("DELETE", `/api/holdings/${id}`); closeModal(); toast("Deleted"); loadActiveTab(); }
         catch (err) { toast(err.message, "err"); }
       }
@@ -2023,10 +2060,13 @@ document.addEventListener("click", async (e) => {
     case "trades-source": chooseTrades(target); break;
     case "settle-split":
       target.disabled = true;
-      try { await api("POST", `/api/holdings/${id}/splits`, {
-        split_date: target.dataset.day, new_shares: target.dataset.new, old_shares: target.dataset.old,
-        ignore: target.hasAttribute("data-ignore") });
-        toast(target.hasAttribute("data-ignore") ? "Left as it is" : "Split recorded"); await loadActiveTab(); }
+      try {
+        const made = await api("POST", `/api/holdings/${id}/splits`, {
+          split_date: target.dataset.day, new_shares: target.dataset.new, old_shares: target.dataset.old,
+          ignore: target.hasAttribute("data-ignore") });
+        toast(target.hasAttribute("data-ignore") ? "Left as it is" : `Split recorded${splitLevels(made)}`);
+        await loadActiveTab();
+      }
       catch (err) { target.disabled = false; toast(err.message, "err"); }
       break;
     case "del-split":

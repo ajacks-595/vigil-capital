@@ -22,6 +22,23 @@ DIVIDEND_STATUSES = {"announced", "projected", "received"}
 FREQUENCIES = {"monthly", "quarterly", "semiannual", "annual"}
 WEBHOOK_TYPES = {"none", "mattermost", "discord"}
 
+# What shares are priced in on the exchange that a Yahoo ending stands for. No ending is
+# an American listing. A few differ (some London funds are in dollars): Yahoo's own
+# answer always comes before this.
+_LISTING_CURRENCY = {
+    "L": "GBp", "IL": "USD", "SW": "CHF", "ST": "SEK", "CO": "DKK", "OL": "NOK", "WA": "PLN",
+    "TO": "CAD", "V": "CAD", "NE": "CAD", "AX": "AUD", "NZ": "NZD", "HK": "HKD", "T": "JPY",
+    "SI": "SGD", "JO": "ZAc", "TA": "ILA", "NS": "INR", "BO": "INR", "KS": "KRW", "SA": "BRL",
+    "MX": "MXN", **dict.fromkeys(("DE", "F", "AS", "PA", "MI", "MC", "BR", "LS", "VI", "HE", "IR"), "EUR"),
+}
+
+
+def listing_currency(ticker: str) -> str:
+    """The likely quote currency of a Yahoo symbol, for when Yahoo can't be asked."""
+    _, dot, ending = ticker.upper().rpartition(".")
+    return _LISTING_CURRENCY.get(ending, "USD") if dot else "USD"
+
+
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CURRENCY_RE = re.compile(r"^[A-Za-z]{3}$")
 

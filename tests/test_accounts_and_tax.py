@@ -111,7 +111,8 @@ def _recorded(c, hid, amount, **extra):
         "shares_at_record": 100, "pay_date": D(-20), **extra}), 201)["id"]
 
 
-def test_a_payment_recorded_before_tax_is_offered_and_corrected_once(live):
+def test_a_payment_recorded_before_tax_is_offered_and_corrected_once(live, yahoo):
+    yahoo.fx_on_date = {D(-20): 0.8, D(-110): 0.8}
     us, uk = add(live), add(live, "BBB.L")
     gross = _recorded(live, us, 80)
     _recorded(live, us, 68, pay_date=D(-110))  # already right
@@ -129,7 +130,8 @@ def test_a_payment_recorded_before_tax_is_offered_and_corrected_once(live):
     assert portfolio(live)["summary"]["income_all_time_gbp"] == 68 + 68 + 80
 
 
-def test_saying_the_amount_is_right_is_remembered(live):
+def test_saying_the_amount_is_right_is_remembered(live, yahoo):
+    yahoo.fx_on_date = {D(-20): 0.8}
     hid = add(live)
     did = _recorded(live, hid, 80)
     assert ok(live.put(f"/api/dividends/{did}/tax", json={"deduct": False}))["amount_received_gbp"] == 80
@@ -370,7 +372,7 @@ def test_typed_trades_that_do_not_match_are_never_doubled(two, brokers):
     brokers["ISA"].orders = [order(i, qty=25, net=-250, days=-10 * i) for i in range(1, 5)]
     r = sync(two)
     assert held(two) == {("NVDA", "ISA"): 100}
-    assert r["conflicts"] == [{"holding_id": hid, "ticker": "NVDA", "account_type": "ISA",
+    assert r["conflicts"] == [{"kind": "trades", "holding_id": hid, "ticker": "NVDA", "account_type": "ISA",
                                "yours": {"trades": 1, "shares": 100}, "broker": {"trades": 4, "shares": 100}}]
     assert r["mismatches"] == [] and r["purchases_added"] == 0
     assert len(sync(two)["conflicts"]) == 1  # asked again until settled
@@ -392,12 +394,23 @@ def test_typed_trades_can_be_kept_as_well(two, brokers):
     assert sync(two)["conflicts"] == []
 
 
-def test_a_holding_typed_under_the_wrong_account_is_pointed_out(two, brokers):
+def test_a_holding_typed_under_the_wrong_account_is_asked_about(two, brokers):
     typed(two, account_type="GIA")
     brokers["ISA"].orders = [order(1, qty=100, days=-200)]
+    ask, = sync(two)["conflicts"]
+    assert (ask["kind"], ask["account_type"], ask["broker_account"]) == ("account", "GIA", "ISA")
+    assert held(two) == {("NVDA", "GIA"): 100}  # not counted twice meanwhile
+
+
+def test_a_share_that_is_in_both_accounts_after_all(two, brokers):
+    """Typed in under the ISA, which its own sync confirms after the Invest one asked."""
+    typed(two)
+    for i, kind in enumerate(("GIA", "ISA"), 1):
+        brokers[kind].orders = [order(i, qty=100, net=-1000, days=-200)]
+        brokers[kind].positions = [{"quantity": 100, "instrument": {"ticker": "NVDA_US_EQ"}}]
     r = sync(two)
-    assert held(two) == {("NVDA", "GIA"): 100, ("NVDA", "ISA"): 100}
-    assert "typed it in under GIA" in r["needs_review"][0]
+    assert r["conflicts"] == [] and "sync once more" in r["needs_review"][0]
+    assert sync(two)["needs_review"] == [] and held(two) == {("NVDA", "GIA"): 100, ("NVDA", "ISA"): 100}
 
 
 def test_a_failed_choice_changes_nothing(two, brokers):

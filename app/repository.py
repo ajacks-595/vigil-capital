@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Any
 
 from .db import (
@@ -342,10 +342,15 @@ def update_holding(holding_id: int, fields: dict) -> dict | None:
     return get_holding(holding_id)
 
 
+def set_holding_currency(holding_id: int, currency: str) -> None:
+    """As Yahoo has it. Does not commit, and leaves updated_at alone."""
+    get_db().execute("UPDATE holdings SET currency = ? WHERE id = ?", (currency, holding_id))
+
+
 def set_holding_name(holding_id: int, name: str) -> None:
-    """Does not commit (used inside a broker sync's single transaction)."""
-    get_db().execute("UPDATE holdings SET name = ?, updated_at = ? WHERE id = ?",
-                     (name, utcnow_iso(), holding_id))
+    """Does not commit (used inside a broker sync's single transaction), and leaves
+    updated_at alone: it says when the user last touched the target and stop-loss."""
+    get_db().execute("UPDATE holdings SET name = ? WHERE id = ?", (name, holding_id))
 
 
 def trade_external_id_exists(external_id: str) -> bool:
@@ -360,8 +365,40 @@ def dividend_external_id_exists(external_id: str) -> bool:
                             (external_id,)).fetchone() is not None
 
 
+def reread_broker_history(account_type: str) -> None:
+    """Make the next sync of this account read everything again, not only what is new.
+    Does not commit."""
+    db = get_db()
+    db.execute("DELETE FROM meta WHERE key = ?", (BROKER_HISTORY_KEY + account_type,))
+    db.execute("DELETE FROM cache WHERE substr(key, 1, 11) = 't212resume:'")
+
+
+BROKER_HISTORY_KEY = "t212:full_history:"
+_BROKER_TABLES = ("purchases", "sales", "dividends")
+
+
+def _forgetting(table: str, row_id: int) -> None:
+    """Call before deleting a row. If the broker's records go with it, the next sync has
+    to look for them all: it stops at the first page it knows, so a part of them would
+    come back and the rest wouldn't."""
+    db = get_db()
+    if table == "holdings":
+        lost = any(db.execute(f"SELECT 1 FROM {t} WHERE holding_id = ? AND external_id IS NOT NULL",
+                              (row_id,)).fetchone() for t in _BROKER_TABLES)
+        row = db.execute("SELECT account_type FROM holdings WHERE id = ?", (row_id,)).fetchone()
+        db.execute("DELETE FROM meta WHERE key IN (?, ?)",
+                   (f"t212:trades:{row_id}", f"t212:apart:{row_id}"))
+    else:
+        row = db.execute(f"SELECT h.account_type, t.external_id FROM {table} t "
+                         "JOIN holdings h ON h.id = t.holding_id WHERE t.id = ?", (row_id,)).fetchone()
+        lost = row is not None and row["external_id"] is not None
+    if row is not None and lost:
+        reread_broker_history(row["account_type"])
+
+
 def delete_holding(holding_id: int) -> bool:
     db = get_db()
+    _forgetting("holdings", holding_id)
     cur = db.execute("DELETE FROM holdings WHERE id = ?", (holding_id,))
     db.commit()
     return cur.rowcount > 0
@@ -462,6 +499,7 @@ def update_purchase(purchase_id: int, fields: dict) -> dict | None:
 
 def delete_purchase(purchase_id: int) -> bool:
     db = get_db()
+    _forgetting("purchases", purchase_id)
     cur = db.execute("DELETE FROM purchases WHERE id = ?", (purchase_id,))
     db.commit()
     return cur.rowcount > 0
@@ -561,6 +599,7 @@ def update_sale(sale_id: int, fields: dict) -> dict | None:
 
 def delete_sale(sale_id: int) -> bool:
     db = get_db()
+    _forgetting("sales", sale_id)
     cur = db.execute("DELETE FROM sales WHERE id = ?", (sale_id,))
     db.commit()
     return cur.rowcount > 0
@@ -795,28 +834,39 @@ ADOPT_PAY_DAYS = 7
 ADOPT_EX_DAYS, ADOPT_EX_DAYS_MONTHLY = 60, 40
 
 
-def _typed_record_of(holding_id: int, paid: str, amount: float) -> dict | None:
+def typed_record_of(holding_id: int, paid: str, amount: float, *, any_amount: bool = False,
+                    imported_at: str | None = None) -> dict | None:
     """The user's own record of a payment the broker reports, if there is one.
 
     The user usually confirmed the *projected* amount, which is before tax and at
     another FX rate, so a similar amount is enough. "Received" on the calendar often
     stores only the ex-date, because Yahoo has no pay date for many shares, so a record
-    matches by its pay date or by going ex in the weeks before the payment."""
+    matches by its pay date or by going ex in the weeks before the payment.
+
+    One dated the day it was typed was probably for an earlier payment, with the date left
+    as the form had it. It matches a payment in the weeks before, unless that was already
+    here when it was typed (`imported_at`, the broker record's own time)."""
     row = get_db().execute(
-        "SELECT id, amount_received_gbp AS amount, note, "
+        "SELECT *, amount_received_gbp AS amount FROM (SELECT d.*, "
         "  ABS(julianday(pay_date) - julianday(:paid)) AS pay_gap, "
-        "  julianday(:paid) - julianday(ex_date) AS ex_gap "
+        "  julianday(:paid) - julianday(ex_date) AS ex_gap, "
+        "  CASE WHEN ex_date IS NULL AND created_at <= :imported AND "
+        "    ABS(julianday(pay_date) - julianday(substr(created_at, 1, 10))) <= 1 "
+        "    THEN julianday(pay_date) - julianday(:paid) END AS late_gap, "
+        "  CASE WHEN 'monthly' = COALESCE(d.frequency, (SELECT y.frequency FROM dividends y "
+        "    WHERE y.holding_id = d.holding_id AND y.source = 'yfinance' "
+        "    AND y.frequency IS NOT NULL ORDER BY y.ex_date DESC LIMIT 1)) "
+        "    THEN :monthly_days ELSE :ex_days END AS lag "
         "FROM dividends d "
-        "WHERE holding_id = :hid AND external_id IS NULL AND status = 'received' "
-        "AND (pay_gap <= :pay_days OR ex_gap BETWEEN 0 AND CASE WHEN 'monthly' = COALESCE("
-        "  d.frequency, (SELECT y.frequency FROM dividends y WHERE y.holding_id = d.holding_id "
-        "   AND y.source = 'yfinance' AND y.frequency IS NOT NULL ORDER BY y.ex_date DESC LIMIT 1)) "
-        "  THEN :monthly_days ELSE :ex_days END) "
-        "AND (amount_received_gbp IS NULL "
+        "WHERE holding_id = :hid AND external_id IS NULL AND status = 'received') "
+        "WHERE (pay_gap <= :pay_days OR ex_gap BETWEEN 0 AND lag OR late_gap BETWEEN 0 AND lag) "
+        "AND (:any OR amount_received_gbp IS NULL "
         "     OR amount_received_gbp BETWEEN :amount * 0.6 AND :amount * 1.6) "
-        "ORDER BY CASE WHEN pay_gap <= :pay_days THEN pay_gap ELSE 1000 + ex_gap END, "
+        "ORDER BY CASE WHEN pay_gap <= :pay_days THEN pay_gap "
+        "  WHEN ex_gap BETWEEN 0 AND lag THEN 1000 + ex_gap ELSE 2000 + late_gap END, "
         "ABS(COALESCE(amount_received_gbp, 0) - :amount) LIMIT 1",
-        {"hid": holding_id, "paid": paid, "amount": amount,
+        {"hid": holding_id, "paid": paid, "amount": amount, "any": any_amount,
+         "imported": imported_at or utcnow_iso(),
          "pay_days": ADOPT_PAY_DAYS, "ex_days": ADOPT_EX_DAYS,
          "monthly_days": ADOPT_EX_DAYS_MONTHLY}).fetchone()
     return dict(row) if row else None
@@ -835,25 +885,28 @@ def _adopt_dividend(typed: dict, external_id: str, paid: str, amount: float,
         (external_id, paid, amount, shares, note, typed["id"]))
 
 
-def merge_doubled_dividends(account_type: str) -> int:
-    """Join broker payments to the user's own records of them where both are stored.
+def merge_doubled_dividends(account_type: str, leave: Collection[int] = ()) -> list[dict]:
+    """Join broker payments to the user's own records of them where both are stored, and
+    return those records as they were typed, each with `paid` and `now`.
 
     Syncs before 2026-12-30 missed records that had only an ex-date. Oldest first, so
-    a run of equal monthly payments pairs up in order. Does not commit."""
+    a run of equal monthly payments pairs up in order. `leave` names holdings not to
+    touch: ones with shares at another broker. Does not commit."""
     db = get_db()
-    merged = 0
+    merged = []
     for b in db.execute(
             "SELECT d.* FROM dividends d JOIN holdings h ON h.id = d.holding_id "
             "WHERE h.account_type = ? AND d.status = 'received' AND d.ex_date IS NULL "
             "AND d.external_id LIKE 't212:div:%' AND d.pay_date IS NOT NULL "
             "AND d.amount_received_gbp IS NOT NULL ORDER BY d.pay_date, d.id",
             (account_type,)).fetchall():
-        typed = _typed_record_of(b["holding_id"], b["pay_date"], b["amount_received_gbp"])
+        typed = None if b["holding_id"] in leave else typed_record_of(
+            b["holding_id"], b["pay_date"], b["amount_received_gbp"], imported_at=b["created_at"])
         if typed:
             db.execute("DELETE FROM dividends WHERE id = ?", (b["id"],))
             _adopt_dividend(typed, b["external_id"], b["pay_date"],
                             b["amount_received_gbp"], b["shares_at_record"])
-            merged += 1
+            merged.append({**typed, "paid": b["pay_date"], "now": b["amount_received_gbp"]})
     return merged
 
 
@@ -865,17 +918,18 @@ def insert_dividend_if_new(*, holding_id: int, ex_date: str | None = None,
                            shares_at_record: float | None = None,
                            amount_received_gbp: float | None = None,
                            note: str | None = None, external_id: str,
-                           commit: bool = True) -> int | None:
+                           adopt: bool = True, commit: bool = True) -> int | None:
     """Insert a broker dividend iff `external_id` is not already present, adopting
-    the user's own record of the same payment to prevent doubling (VCAP-01)."""
+    the user's own record of the same payment to prevent doubling (VCAP-01). Pass
+    `adopt=False` for a share also held at another broker, which pays the same dividend."""
     db = get_db()
     existing = db.execute(
         "SELECT id FROM dividends WHERE external_id = ?", (external_id,)
     ).fetchone()
     if existing:
         return None
-    if pay_date and amount_received_gbp is not None:
-        typed = _typed_record_of(holding_id, pay_date, amount_received_gbp)
+    if adopt and pay_date and amount_received_gbp is not None:
+        typed = typed_record_of(holding_id, pay_date, amount_received_gbp)
         if typed:
             _adopt_dividend(typed, external_id, pay_date, amount_received_gbp,
                             shares_at_record)
@@ -916,6 +970,7 @@ def update_dividend(dividend_id: int, fields: dict) -> dict | None:
 
 def delete_dividend(dividend_id: int) -> bool:
     db = get_db()
+    _forgetting("dividends", dividend_id)
     cur = db.execute("DELETE FROM dividends WHERE id = ?", (dividend_id,))
     db.commit()
     return cur.rowcount > 0

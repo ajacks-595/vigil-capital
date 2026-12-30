@@ -144,7 +144,8 @@ offline-capable, avoids supply-chain exposure, and there is no build step.
   HMRC taxes the gross and credits the foreign tax. Only GIA counts.
 - Until 2026-12-29 the "Received" button suggested the gross amount.
   `GET /api/dividends/before-tax` lists records that still look like that; nothing is
-  changed until the user answers. Records from the broker are never questioned.
+  changed until the user answers. Records from the broker are never questioned. Dollar
+  amounts are compared at the rate of their day; without one the record is left out.
 
 ---
 
@@ -222,6 +223,11 @@ one short.
   inverse in price, so cost is unchanged. Read trades for any sum through
   `dashboard.load_trades` or `splits.trades`, never straight from the tables.
 - `applied = 0` records the answer "my figures already allow for it".
+- **The target and stop-loss move with a split** if they were set before it, which the
+  holding's `updated_at` tells: so only the user's own edits may change that column.
+  `splits.record` says what it did (`target_price`, `stop_loss`, `levels_kept`).
+- **Until it is recorded** (at most 14 days), a target hit or stop breached is held:
+  `splits.waiting`, `split_waiting` on the holding, and one message about the split.
 - **Yahoo's list is not proof.** It includes price adjustments for spin-offs (AT&T, 1.324 in
   2022). For a synced holding a split is recorded only if it makes the count equal the
   broker's; for a typed one the user is asked, and ratios no company would choose are left
@@ -323,6 +329,10 @@ the same portfolio (also after restoring a backup from before `book` existed).
   cached value if one exists (degrade gracefully) and marks `stale: true`. The key
   then backs off for 2 minutes so an outage doesn't slow every page load; a manual
   refresh clears the back-off.
+- **Half an answer never replaces a whole one.** Yahoo often fails for only the profile or
+  only the payment history, and an empty history from a share that has paid before is a
+  failure too. `dividends._fetch_meta` keeps the last good values for what is missing,
+  briefly, and nothing is pruned from the schedule meanwhile.
 - **Background checks** (`services/scheduler.py`, started by `wsgi.py`, never by
   `create_app`): every `CHECK_INTERVAL_MINUTES` on weekdays 07:00-21:30 UTC, else
   every 6 h, `dashboard.run_checks` rebuilds the portfolio through the same caches,
@@ -392,6 +402,8 @@ alert band 0–100.
       blended_yield_on_cost_pct, blended_yield_on_value_pct,
       income_30d_gbp, income_12m_gbp, income_all_time_gbp,
       fx_gbp_per_usd, fx_stale, prices_stale,
+      prices_as_of,            // the oldest up-to-date price ("Prices from 14:32")
+      stale_prices,            // [{ ticker, as_of }] Yahoo didn't renew
       fx_fallback,             // true when the hard-coded FX rate was used
       values_incomplete, unpriced_tickers,   // price-gain/return cover only priced holdings
       concentration_warnings,   // [{ type:'holding'|'sector', label, pct }] (§ thresholds 25/40%; a ticker's accounts are added up)
@@ -402,7 +414,7 @@ alert band 0–100.
       quote_currency,         // native currency of the live quote (USD/GBP/GBp)
       shares, avg_cost_gbp_per_share, cost_gbp,
       current_price_usd,      // native quote price (name kept for the USD case)
-      current_price_source, price_stale,
+      current_price_source, price_stale, price_as_of,
       current_value_usd, current_value_gbp,
       price_gain_gbp, price_gain_pct,   // unrealised on remaining position
       dividends_received_gbp, realised_gain_gbp,
@@ -413,6 +425,7 @@ alert band 0–100.
       allocation_pct,
       target_price, stop_loss, alert_threshold_pct,
       alert_state,            // see §7
+      split_waiting,          // { split_date, new_shares, old_shares } | null (§4 splits)
       target_distance_pct, stop_distance_pct, range_position_pct,
       opened_date, days_held, closed_trades_count,
       fx_approximate
@@ -501,7 +514,8 @@ alert band 0–100.
 - `POST /api/restore` — **replace all** user data from a backup JSON (atomic;
   table/column names whitelisted against the schema; values type-checked per
   column; tickers validated; rejected with 400 and nothing changed if any row
-  references a missing holding). Settings are checked as `PUT /api/settings` checks them;
+  references a missing holding, a main table is absent (a file cut short), or it has no
+  holdings while the app has some). Settings are checked as `PUT /api/settings` checks them;
   unusable ones get their defaults and are named in `settings_reset`. Clears market
   caches after.
 - `POST /api/notify/test` — send a test message to the configured webhook.
@@ -528,8 +542,8 @@ alert band 0–100.
   required; overselling is rejected (400).
 - `PUT /api/sales/<id>` / `DELETE /api/sales/<id>`.
 - `POST /api/holdings/<id>/splits` `{ split_date, new_shares, old_shares, ignore?,
-  adjust_levels? }` — `ignore` stores it as not applied; `adjust_levels` restates the target
-  and stop. `DELETE /api/splits/<id>`; 400 if later sales depend on it.
+  adjust_levels? }` — `ignore` stores it as not applied; `adjust_levels` overrides whether the
+  target and stop move (§4). `DELETE /api/splits/<id>`; 400 if later sales depend on it.
 - `POST /api/holdings/<id>/dividends` — manual dividend (received/correction)
   `{ ex_date?, pay_date?, amount_per_share?, currency?, amount_received_gbp?,
      shares_at_record?, frequency?, status?, note? }`. `currency` is the native
@@ -544,8 +558,8 @@ alert band 0–100.
   cash; `POST /api/accounts/<type>/interest` `{ amount_gbp, paid_date, note? }`;
   `DELETE /api/interest/<id>`. An account Trading 212 syncs refuses typed cash and
   interest.
-- `PUT /api/holdings/<id>/trades-source` `{ use: "broker"|"both" }` — settle a sync
-  conflict, then sync (§8b).
+- `PUT /api/holdings/<id>/trades-source` `{ use: "broker"|"both"|"move"|"apart" }` — settle a
+  sync conflict, then sync (§8b).
 - `POST /api/ai/ask` `{ message, chat_id?, web?, model? }` (`model` is an `id` from
   `GET /api/ai`, for a new chat) — answers as `text/event-stream`
   (§8c). `DELETE /api/ai/chats/<id>`.
@@ -569,8 +583,13 @@ alert band 0–100.
   - A dividend you already confirmed is adopted, not added: same holding, similar amount,
     and either paid within 7 days of your date or gone ex in the 60 days before (40 for a
     monthly payer, which goes ex again sooner). ("Received"
-    often stores only the ex-date.) The broker's date and figure replace yours (kept in
-    `note`). Each sync also joins pairs that an earlier version stored twice.
+    often stores only the ex-date.) One dated the day it was typed can also be a payment of
+    the weeks before, unless that was already here. The broker's date and figure replace
+    yours (kept in `note`, and listed in `dividends_matched`). Each sync also joins pairs
+    that an earlier version stored twice. **Never where the user keeps both** brokers'
+    trades: the other broker pays the same dividend, so near ones are only pointed out.
+  - Deleting anything that came from the broker makes the next sync read the whole history
+    (`repository.reread_broker_history`), so all of it comes back and not just the newest page.
   - `splits` lists the ones recorded because they explain the broker's count exactly.
   - `needs_review` lists records not imported (spin-offs and other corporate actions,
     unexpected currencies, tickers it can't name); `mismatches` lists share counts that differ from the
@@ -597,7 +616,8 @@ Computed in `core/portfolio.py` from `current_price_usd`, `target_price`,
 | `approaching_stop`   | `price <= stop * (1 + thr)` and `price > stop`                |
 | `stop_breached`      | `price <= stop`                                               |
 
-A position that has been sold is always `none`. A blank band means the default from
+A position that has been sold is always `none`, and so is a hit or breach that a split of the
+last days explains (§4 splits). A blank band means the default from
 settings. `thr = alert_threshold_pct / 100`. Breaches take priority over "approaching".
 The UI colour-codes: green=target_hit, amber=approaching_*, red=stop_breached.
 
@@ -685,10 +705,14 @@ Keys: §8d. What the API can do (docs checked 2026-12-29, v0 beta):
   the user, and the count differs until typed in.
 
 **Typed trades are never doubled.** If every typed trade in a holding matches a broker
-trade (same side, 3 days, 0.5% of the shares), they become the broker's records.
+trade (same side, 3 days, 0.5% of the shares), they become the broker's records. Ones that
+don't match stay beside the broker's if exactly they make the count equal its own: a
+transfer in or a spin-off, which its history leaves out.
 Otherwise nothing is imported for that holding and it is listed in `conflicts` until the
 user picks "Use Trading 212's" (theirs are deleted, and kept as JSON in `meta` under
-`replaced_trades:<id>`) or "Keep both". Typed interest is kept, and the broker's starts
+`replaced_trades:<id>`) or "Keep both". A share new to one account and typed in under the other is held back the same way
+(`kind: "account"`, else `"trades"`): "Move mine" changes the holding's account, "I hold both"
+imports the broker's beside it. Typed interest is kept, and the broker's starts
 after the last typed entry.
 
 ---
@@ -864,6 +888,7 @@ vigil-capital/
 │   ├── test_ai_providers.py  # the same for Gemini, Lumo and Ollama, against stand-ins
 │   ├── test_splits.py        # share splits: sums, matching the broker, asking
 │   ├── test_code_review.py   # regressions from the outside review of 2026-12-30
+│   ├── test_code_review_2.py # and from the second one that day; runs scripts/backup.sh
 │   ├── test_sign_in.py       # that no route works without signing in
 │   ├── test_connections.py   # keys: tried first, never sent back, swapped accounts
 │   ├── test_appearance.py    # layouts/themes: saving, fallback, readable colours
@@ -1096,3 +1121,19 @@ here are on the maintainer's machine, not in the repository.
 - **A split from every side.** Buy, split, sell, and assert shares, cost, gain, dividends and
   the oversell check agree; assert a published "split" that the broker's count doesn't
   confirm changes nothing. *Status:* `tests/test_splits.py`.
+
+**2026-12-30, second review**
+- **What a change of units leaves behind.** After a split, assert the target, stop-loss,
+  alert state and messages, not only shares and cost; also before the split is recorded.
+- **The same thing at another broker.** With "Keep both", assert that a sync leaves every
+  typed row as it was. Rationale: matching was written for one broker and deleted a
+  dividend from the other.
+- **Any automatic change to the user's rows is reported** in the sync's result.
+- **Every upstream failure in part.** Drop each half of Yahoo's answer in turn and assert that
+  income, the calendar and stored amounts don't change.
+- **A destructive input that is valid but empty.** Restore `{}`, no holdings, and each main
+  table missing; assert 400 and nothing changed.
+- **Delete, then sync.** Assert everything comes back, with more than one page of history.
+- **Run the scripts**, don't read them: `backup.sh` against a real server, with a wrong
+  password and an empty app.
+- *Status:* `tests/test_code_review_2.py`.

@@ -35,6 +35,7 @@ def get_quote(symbol: str) -> dict:
             "currency": val.get("currency"),
             "stale": result["stale"],
             "price_source": result["source"],
+            "as_of": result["fetched_at"],
         }
     except Exception as exc:  # noqa: BLE001
         # currency=None (NOT "USD"): a hard failure must not assert a currency,
@@ -76,6 +77,7 @@ def get_market(symbol: str) -> dict:
         "currency": quote.get("currency") or meta.get("currency"),
         "price_source": quote.get("price_source"),
         "stale": bool(quote.get("stale")),
+        "price_as_of": quote.get("as_of"),
         "sector": meta.get("sector"),
         "country": meta.get("country"),
         "annual_dividend_usd": meta.get("annual_dividend_usd"),

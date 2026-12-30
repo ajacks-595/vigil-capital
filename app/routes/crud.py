@@ -23,6 +23,7 @@ from ..validation import (
     TICKER_RE,
     TRADE_MAX_FUTURE_DAYS,
     latest_date,
+    listing_currency,
     norm_price_currency,
     norm_quote_currency,
     parse_number,
@@ -192,11 +193,11 @@ def create_holding():
     # Best-effort name + native quote currency + sector lookup (non-fatal if
     # yfinance is down). Currency tells the calc engine how to convert to GBP.
     name = sector = None
-    quote_currency = "USD"
+    quote_currency = listing_currency(ticker)
     try:
         m = price_service.get_market(ticker)
         name = m.get("name")
-        quote_currency = m.get("currency") or "USD"
+        quote_currency = m.get("currency") or quote_currency
         sector = m.get("sector")
     except Exception:  # noqa: BLE001
         logger.debug("market lookup failed for new holding %s", ticker)
@@ -264,6 +265,8 @@ def update_holding(holding_id: int):
             for key in ("currency", "name", "sector"):
                 if m.get(key):
                     fields[key] = m[key]
+            if (listing := listing_currency(new_ticker)) != listing_currency(old_ticker):
+                fields.setdefault("currency", listing)  # moved to another exchange
             for key in (f"price:{old_ticker}", f"divmeta:{old_ticker}",
                         f"divhist:{old_ticker}"):
                 cache.delete(key)
@@ -467,7 +470,7 @@ def suggested_splits():
 @bp.post("/holdings/<int:holding_id>/splits")
 def add_split(holding_id: int):
     """`{split_date, new_shares, old_shares, ignore?, adjust_levels?}`: 3 and 1 for
-    "3 for 1"."""
+    "3 for 1". Without `adjust_levels`, a target and stop set before the split move with it."""
     holding = repo.get_holding(holding_id)
     if not holding:
         return api_error("holding not found", 404)
@@ -475,7 +478,7 @@ def add_split(holding_id: int):
     new, old = (_number(p, k, required=True, positive=True) or 0.0 for k in ("new_shares", "old_shares"))
     if not 1 / 1000 <= new / old <= 1000:
         raise InvalidInput("a split can be at most 1,000 for 1")
-    flags = {k: p.get(k, False) for k in ("ignore", "adjust_levels")}
+    flags = {k: p[k] for k in ("ignore", "adjust_levels") if k in p}
     if not all(isinstance(v, bool) for v in flags.values()):
         raise InvalidInput("ignore and adjust_levels must be true or false")
     day = _date(p, "split_date", required=True, max_future_days=TRADE_MAX_FUTURE_DAYS) or ""

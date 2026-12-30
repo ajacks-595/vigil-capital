@@ -103,13 +103,20 @@ def remove_interest(interest_id: int):
 
 @bp.put("/holdings/<int:holding_id>/trades-source")
 def choose_trades(holding_id: int):
-    """`{use: "broker"|"both"}`: settle a sync conflict, then sync again."""
+    """`{use: "broker"|"both"}` about trades, or `{use: "move"|"apart"}` about the
+    account: settle a sync conflict, then sync again."""
     if not repo.get_holding(holding_id):
         return api_error("holding not found", 404)
     use = _payload().get("use")
-    if use not in ("broker", "both"):
-        return api_error("use must be broker or both")
+    if use not in ("broker", "both", "move", "apart"):
+        return api_error("use must be broker, both, move or apart")
     if not t212_service.is_configured():
         return api_error("Trading 212 sync is not configured")
-    t212_service.choose_trades(holding_id, use)
+    if use in ("broker", "both"):
+        t212_service.choose_trades(holding_id, use)
+        return run_t212_sync()
+    try:
+        t212_service.choose_account(holding_id, use)
+    except ValueError as exc:
+        return api_error(str(exc))
     return run_t212_sync()

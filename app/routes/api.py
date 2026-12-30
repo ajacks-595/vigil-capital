@@ -192,8 +192,16 @@ def restore():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict) or not isinstance(payload.get("tables"), dict):
         return api_error("invalid backup file (expected a Vigil backup JSON)")
-    for row in payload["tables"].get("holdings") or []:
-        ticker = str((row or {}).get("ticker") or "").strip().upper()
+    # Every backup has these, so one without them is cut short. A restore replaces
+    # everything, and would leave nothing.
+    for table in ("holdings", "purchases", "sales", "dividends"):
+        rows = payload["tables"].get(table)
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            return api_error(f"this backup is incomplete (no list of {table}), so nothing was changed")
+    if not payload["tables"]["holdings"] and list_holdings():
+        return api_error("this backup has no holdings in it, so nothing was changed")
+    for row in payload["tables"]["holdings"]:
+        ticker = str(row.get("ticker") or "").strip().upper()
         if not TICKER_RE.match(ticker):
             return api_error(f"invalid ticker in backup: {ticker[:20]!r}")
     settings, reset = _settings_from_backup(payload["tables"].get("settings"))
@@ -208,7 +216,7 @@ def restore():
         return api_error("restore failed (see server log)", 500)
     # Restored holdings differ from the old ones — clear market/history caches.
     for prefix in ("price:", "divmeta:", "divhist:", "divsync:", "news:", "fx:",
-                   "hist:"):
+                   "hist:", "splits:", "t212resume:"):
         cache.clear_prefix(prefix)
     return api_ok({"restored": counts, "settings_reset": reset})
 

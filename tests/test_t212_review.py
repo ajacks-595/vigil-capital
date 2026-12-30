@@ -160,7 +160,7 @@ def test_restore_makes_the_next_sync_read_everything(client, broker):
 def test_failed_sync_leaves_nothing_behind(client, broker, monkeypatch):
     broker.positions = [{"quantity": 1, "instrument": {"ticker": "NVDA_US_EQ"}}]
     broker.orders = [order(1), order(2)]
-    monkeypatch.setattr(repo, "merge_doubled_dividends", lambda b: 1 / 0)
+    monkeypatch.setattr(repo, "merge_doubled_dividends", lambda *a: 1 / 0)
     assert client.post("/api/sync/t212", json={}).status_code == 502
     assert client.get("/api/holdings").get_json()["data"] == [] and ledger(client) == ([], [])
 

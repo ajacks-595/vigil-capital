@@ -993,6 +993,7 @@ def compute_holding(holding: dict, purchases: list[dict], dividends: list[dict],
         "current_price_source": market.get("price_source"),
         "annual_dividend_source": market.get("annual_dividend_source"),
         "price_stale": bool(market.get("stale")),
+        "price_as_of": market.get("price_as_of"),  # when Yahoo was last asked
         "current_value_usd": _round(current_value_usd, 2),
         "current_value_gbp": _round(current_value_gbp, 2),
         "price_gain_gbp": _round(price_gain_gbp, 2),
@@ -1077,6 +1078,17 @@ def _income_windows(received_flows: list[tuple], today: date) -> dict:
 # --------------------------------------------------------------------------- #
 # Whole-portfolio computation
 # --------------------------------------------------------------------------- #
+
+def _price_ages(computed: list[dict]) -> tuple[str | None, list[dict]]:
+    """(when the prices were fetched, [{ticker, as_of}] for those Yahoo didn't renew).
+    The first is the oldest of the up-to-date prices, or the newest if none is."""
+    ages = {c["ticker"]: (c["price_stale"], c["price_as_of"]) for c in computed
+            if c["shares"] and c["current_price_usd"] is not None and c["price_as_of"]}
+    fresh = [when for stale, when in ages.values() if not stale]
+    old = [{"ticker": t, "as_of": when} for t, (stale, when) in sorted(ages.items()) if stale]
+    newest_old = max((r["as_of"] for r in old), default=None)
+    return (min(fresh) if fresh else newest_old), old
+
 
 def compute_portfolio(holdings: list[dict], purchases_by_holding: dict,
                       dividends_by_holding: dict, market_by_ticker: dict,
@@ -1207,6 +1219,7 @@ def compute_portfolio(holdings: list[dict], purchases_by_holding: dict,
                              "pct": row["pct"]})
 
     windows = _income_windows(all_received_flows, today)
+    prices_as_of, stale_prices = _price_ages(computed)
 
     summary = {
         "total_value_gbp": _round(total_value, 2),
@@ -1235,6 +1248,8 @@ def compute_portfolio(holdings: list[dict], purchases_by_holding: dict,
         # True when no live or cached FX existed and a hard-coded rate was used.
         "fx_fallback": bool(fx.get("fallback")),
         "prices_stale": prices_stale,
+        "prices_as_of": prices_as_of,
+        "stale_prices": stale_prices,
         "values_incomplete": bool(unpriced),
         "unpriced_tickers": unpriced,
         "concentration_warnings": warnings,

@@ -286,7 +286,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .alert-pill { display: inline-block; padding: 2px 9px; border-radius: 20px; font-size: 13px; font-weight: 550; white-space: nowrap; }
 .alert-pill.target_hit { background: var(--pos-soft); color: var(--pos); }
 .alert-pill.stop_breached { background: var(--neg-soft); color: var(--neg); }
-.alert-pill.approaching_target, .alert-pill.approaching_stop { background: var(--warn-soft); color: var(--warn); }
+.alert-pill.approaching_target, .alert-pill.approaching_stop, .alert-pill.split_waiting { background: var(--warn-soft); color: var(--warn); }
 
 /* ----- Allocation, sectors, benchmarks ----- */
 .c0 { --c: var(--ink-3); } .c1 { --c: var(--c1); } .c2 { --c: var(--c2); } .c3 { --c: var(--c3); } .c4 { --c: var(--c4); }
@@ -432,8 +432,6 @@ form > .hint:first-child { margin-bottom: 14px; }
 .subtable th, .subtable td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--line); text-align: left; }
 .subtable th { color: var(--ink-2); font-weight: 500; }
 .subform { margin-top: 12px; }
-.check { display: flex; align-items: center; gap: 8px; align-self: end; min-height: 38px; font-size: 13.5px; }
-.check input { width: auto; min-height: 0; margin: 0; }
 #splits-panel { margin-bottom: var(--gap); }
 .subtable tr:has(+ .edit-row) td { border-bottom: 0; }
 .subtable .edit-row td { padding: 4px 0 16px; }

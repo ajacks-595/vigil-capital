@@ -18,6 +18,8 @@ from email.utils import parsedate_to_datetime
 from statistics import median
 from urllib.parse import urlsplit
 
+from ..validation import listing_currency
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -152,7 +154,7 @@ def fetch_quote(symbol: str) -> dict:
     return {
         "price_usd": price,
         "name": info.get("longName") or info.get("shortName"),
-        "currency": (currency or "USD"),
+        "currency": currency or listing_currency(symbol),
     }
 
 

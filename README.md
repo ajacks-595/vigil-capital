@@ -97,7 +97,8 @@ nothing else on the page works, and whoever opens it first chooses it.
 ### Backup / restore
 **Settings → Download backup** saves a JSON file with every holding,
 purchase, sale, dividend, cash balance, setting and snapshot. **Restore** replaces all data
-from such a file. It's atomic: an invalid file is rejected and nothing changes.
+from such a file. It's atomic: an invalid, cut-short or empty file is rejected and nothing
+changes.
 Keep a copy somewhere other than the Docker host, because the volume is the
 only other copy of your data.
 

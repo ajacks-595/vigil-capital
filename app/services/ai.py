@@ -131,7 +131,7 @@ def snapshot() -> dict:
     since = (dashboard.today_utc() - timedelta(days=370)).isoformat()
     headlines = news_service.get_feed(tickers).get("items", [])[:30] if tickers else []
     drop = ("concentration_warnings", "as_of", "fx_stale", "fx_fallback", "values_incomplete",
-            "prices_stale")
+            "prices_stale", "prices_as_of", "stale_prices")
     return _without_blanks({
         "taken_at": utcnow_iso(),
         "summary": _without_blanks({k: v for k, v in portfolio["summary"].items() if k not in drop}),
