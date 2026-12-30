@@ -2,7 +2,7 @@
 # Pinned by digest (multi-arch index: amd64 + arm64; Python 3.12.15, 2026-10-06)
 # so a rebuild can't silently pick up a different base. Dependabot proposes
 # updates (.github/dependabot.yml).
-FROM python:3.12-slim@sha256:05cda9777409a9c3ffddd94a4c476b79f0769a0b4857f0c7ed9226b6800b0d6f
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 # --- runtime env defaults (override in compose / .env) ---
 ENV PYTHONUNBUFFERED=1 \
