@@ -34,6 +34,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 from collections import defaultdict
 from collections.abc import Callable
@@ -178,6 +179,11 @@ def _get_config() -> tuple[list[Account], str, str]:
     return [a if a.env else a._replace(env=env) for a in accounts], env, default_book
 
 
+# The letter Trading 212 puts before _EQ for the exchange, and Yahoo's ending for it.
+_YAHOO_SUFFIX = {"l": ".L", "d": ".DE", "a": ".AS", "p": ".PA", "s": ".SW"}
+_EXCHANGE = re.compile(r"(?P<name>.+?)_?(?P<exchange>[ldaps])_EQ")
+
+
 def normalize_t212_ticker(raw: str | None) -> str | None:
     """Convert Trading 212 instrument tickers (e.g. AAPL_US_EQ, VUSA_l_EQ)
     to Yahoo Finance symbols validated against TICKER_RE."""
@@ -187,33 +193,15 @@ def normalize_t212_ticker(raw: str | None) -> str | None:
     if not s:
         return None
 
+    suffix = ""
     if s.endswith("_US_EQ"):
-        sym = s[:-6].replace("_", "-").upper()
-    elif s.endswith("_l_EQ"):
-        sym = s[:-5].upper() + ".L"
-    elif s.endswith("l_EQ") and len(s) > 4:
-        sym = s[:-4].upper() + ".L"
-    elif s.endswith("_d_EQ"):
-        sym = s[:-5].upper() + ".DE"
-    elif s.endswith("d_EQ") and len(s) > 4:
-        sym = s[:-4].upper() + ".DE"
-    elif s.endswith("_a_EQ"):
-        sym = s[:-5].upper() + ".AS"
-    elif s.endswith("a_EQ") and len(s) > 4:
-        sym = s[:-4].upper() + ".AS"
-    elif s.endswith("_p_EQ"):
-        sym = s[:-5].upper() + ".PA"
-    elif s.endswith("p_EQ") and len(s) > 4:
-        sym = s[:-4].upper() + ".PA"
-    elif s.endswith("_s_EQ"):
-        sym = s[:-5].upper() + ".SW"
-    elif s.endswith("s_EQ") and len(s) > 4:
-        sym = s[:-4].upper() + ".SW"
-    elif s.endswith("_EQ"):
-        sym = s[:-3].replace("_", "-").upper()
+        sym = s[:-6]
+    elif m := _EXCHANGE.fullmatch(s):
+        sym, suffix = m["name"], _YAHOO_SUFFIX[m["exchange"]]
     else:
-        sym = s.upper()
-
+        sym = s.removesuffix("_EQ")
+    # A share class is written BRK_B there and BRK-B on Yahoo.
+    sym = sym.replace("_", "-").upper() + suffix
     return sym if TICKER_RE.match(sym) else None
 
 
@@ -261,6 +249,7 @@ class T212Client:
         token = base64.b64encode(f"{api_key}:{api_secret}".encode()).decode("ascii")
         self._auth_header = f"Basic {token}"
         # Identifies the account in stored markers without storing the key.
+        self._fetched: dict[str, list[dict]] = {}
         self.account_tag = f"{env}:{hashlib.sha256(token.encode()).hexdigest()[:12]}"
 
     def _request_json(
@@ -355,6 +344,8 @@ class T212Client:
         saved = cache.get_entry(resume_key)
         if saved and saved["fresh"]:
             items, next_url, params = saved["value"]["items"], saved["value"]["next"], None
+            if next_url is None:  # finished last time, when a later history was cut off
+                return self._fetched.setdefault(resume_key, items)
 
         def pause(exc: T212RateLimitError) -> T212RateLimitError:
             cache.set_value(resume_key, {"items": items, "next": next_url}, _RESUME_TTL)
@@ -402,7 +393,19 @@ class T212Client:
                     _sleep(wait)
 
         cache.delete(resume_key)
+        self._fetched[resume_key] = items
         return items
+
+    def keep_fetched(self) -> None:
+        """Keep the finished histories for the next sync, after the rate limit cut off a
+        later one. Otherwise each sync would spend its allowance on the first again."""
+        for key, items in self._fetched.items():
+            cache.set_value(key, {"items": items, "next": None}, _RESUME_TTL)
+
+    def forget_fetched(self) -> None:
+        """Once stored, they are no use."""
+        cache.clear_prefix(f"t212resume:{self.account_tag}:")
+        self._fetched.clear()
 
     def _patiently(self, path: str) -> Any:
         """One request, again after a short wait if the last was seconds ago: checking a
@@ -458,8 +461,7 @@ def try_key(account_type: str, key: str, secret: str) -> dict:
             raise T212AuthError("Trading 212 didn't accept that key and secret. Check that "
                                 "you copied both in full.") from exc
     _require_gbp(summary)
-    tickers = {normalize_t212_ticker(_as_dict(p.get("instrument")).get("ticker") or p.get("ticker"))
-               for p in client.get_positions()} - {None}
+    tickers = {normalize_t212_ticker(_raw_ticker(p)) for p in client.get_positions()} - {None}
     mine = {k: {h["ticker"] for h in repo.list_holdings() if h["account_type"] == k}
             for k in _API_ACCOUNTS}
     other = next(k for k in _API_ACCOUNTS if k != account_type)
@@ -531,6 +533,11 @@ def _extract_taxes_gbp(taxes_raw: Any) -> float:
     return total
 
 
+def _raw_ticker(item: dict) -> Any:
+    return (_as_dict(item.get("instrument")).get("ticker") or item.get("ticker")
+            or item.get("instrumentCode"))
+
+
 def _as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -579,6 +586,8 @@ def _parse_order_item(item: dict[str, Any]) -> dict[str, Any] | None:
     )
     ticker = normalize_t212_ticker(raw_ticker)
     if not ticker:
+        if raw_ticker and has_fill:
+            raise NeedsReview(f"a trade in “{str(raw_ticker)[:30]}” (unknown kind of ticker)")
         return None
 
     order_id = order.get("id")
@@ -681,6 +690,8 @@ def _parse_dividend_item(item: dict) -> dict | None:
     raw_ticker = item.get("ticker") or item.get("instrumentCode")
     ticker = normalize_t212_ticker(raw_ticker)
     if not ticker:
+        if raw_ticker:
+            raise NeedsReview(f"a dividend from “{str(raw_ticker)[:30]}” (unknown kind of ticker)")
         return None
     ref = item.get("reference") or item.get("id")
     if ref is None or str(ref).strip() == "":
@@ -764,13 +775,14 @@ def sync(client: T212Client | None = None) -> dict:
     real one (tests)."""
     accounts, _, default_book = _get_config()
     done: list[dict] = []
+    owners: dict[Any, str] = {}
     errors: list[dict] = []
     failure: T212Error | None = None
     for a in accounts:
         try:
             done.append(_sync_account(
                 client or T212Client(a.api_key, a.api_secret, env=a.env),
-                a.account_type, default_book))
+                a.account_type, default_book, owners))
         except T212Error as exc:
             failure = failure or exc
             errors.append({"account_type": a.account_type, "error": str(exc)})
@@ -810,9 +822,17 @@ def _cash_balance(summary: dict) -> float | None:
     return max(total - invested, listed or 0.0)
 
 
-def _sync_account(client: T212Client, account_type: str, default_book: str) -> dict:
+def _sync_account(client: T212Client, account_type: str, default_book: str,
+                  owners: dict[Any, str]) -> dict:
+    """`owners` holds the account numbers synced so far, to catch two keys for one."""
     summary = client.get_account_summary()
     currency = _require_gbp(summary)
+    if number := summary.get("id"):
+        if number in owners:
+            raise T212ConfigError(
+                "both Trading 212 keys are for the same account, so only "
+                f"{owners[number]} was synced: each account has its own key")
+        owners[number] = account_type
     positions = client.get_positions()
     # Once the whole history has been stored, only new pages are needed.
     marker = _full_history_key(account_type)
@@ -821,19 +841,23 @@ def _sync_account(client: T212Client, account_type: str, default_book: str) -> d
     def known(parse, exists):
         return _already_stored(_ext_id(parse), exists) if full else None
 
-    orders = client.get_order_history(
-        known=known(_parse_order_item, repo.trade_external_id_exists))
-    dividends = client.get_dividend_history(
-        known=known(_parse_dividend_item, repo.dividend_external_id_exists))
     missing: list[str] = []
     try:
-        transactions = client.get_transactions(
-            known=known(_parse_interest_item, repo.interest_external_id_exists))
-    except T212PermissionError:
-        # Interest is an extra: a key made before it was needed still syncs the rest.
-        transactions = []
-        missing.append("interest on cash: the API key needs the "
-                       "“History: transactions” permission")
+        orders = client.get_order_history(
+            known=known(_parse_order_item, repo.trade_external_id_exists))
+        dividends = client.get_dividend_history(
+            known=known(_parse_dividend_item, repo.dividend_external_id_exists))
+        try:
+            transactions = client.get_transactions(
+                known=known(_parse_interest_item, repo.interest_external_id_exists))
+        except T212PermissionError:
+            # Interest is an extra: a key made before it was needed still syncs the rest.
+            transactions = []
+            missing.append("interest on cash: the API key needs the "
+                           "“History: transactions” permission")
+    except T212RateLimitError:
+        client.keep_fetched()
+        raise
 
     balance = _cash_balance(summary)
     try:
@@ -848,6 +872,7 @@ def _sync_account(client: T212Client, account_type: str, default_book: str) -> d
     except Exception:
         repo.rollback()
         raise
+    client.forget_fetched()
     return {
         "positions_seen": len(positions), **result,
         "account": {
@@ -883,8 +908,10 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
     broker_shares: dict[int, float] = {}
     for pos in positions:
         inst = _as_dict(pos.get("instrument"))
-        ticker = normalize_t212_ticker(inst.get("ticker") or pos.get("ticker"))
+        ticker = normalize_t212_ticker(_raw_ticker(pos))
         if not ticker:
+            if _raw_ticker(pos):
+                needs_review.append(f"your holding “{str(_raw_ticker(pos))[:30]}” (unknown kind of ticker)")
             continue
         hid = holding(ticker, inst.get("name"),
                       inst.get("currency") or inst.get("currencyCode"))
@@ -931,9 +958,18 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
                 counts["purchases_added" if o["side"] == "BUY" else "sales_added"] += 1
 
     # Oldest first, so equal payments pair up in order with the ones typed in.
-    payments = [_parse_dividend_item(raw) for raw in dividends]
-    counts["dividends_skipped"] += payments.count(None)
-    for parsed in sorted(filter(None, payments), key=lambda p: p["pay_date"] or ""):
+    payments = []
+    for raw in dividends:
+        try:
+            parsed = _parse_dividend_item(raw)
+        except NeedsReview as exc:
+            needs_review.append(str(exc))
+            parsed = None
+        if parsed is None:
+            counts["dividends_skipped"] += 1
+        else:
+            payments.append(parsed)
+    for parsed in sorted(payments, key=lambda p: p["pay_date"] or ""):
         added = repo.insert_dividend_if_new(
             holding_id=holding(parsed["ticker"]),
             pay_date=parsed["pay_date"],

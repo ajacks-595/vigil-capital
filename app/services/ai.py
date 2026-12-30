@@ -24,6 +24,7 @@ from collections.abc import Generator, Iterator
 from datetime import datetime, timedelta, timezone
 from types import ModuleType
 
+from .. import cache
 from .. import repository as repo
 from ..db import utcnow_iso
 from . import accounts, ai_providers, dashboard
@@ -124,7 +125,8 @@ def snapshot() -> dict:
     held = [h for h in portfolio["holdings"] if h.get("shares")]
     tickers = sorted({h["ticker"] for h in held})
     histories = dict(zip(tickers, map_in_app_context(
-        lambda t: price_service.get_price_history(t, "1y"), tickers), strict=True))
+        lambda t: price_service.get_price_history(t, "1y"), tickers,
+        needs_io=lambda t: not cache.is_fresh(f"hist:{t.upper()}:1y")), strict=True))
     money = dashboard.build_realised("all", "all")
     since = (dashboard.today_utc() - timedelta(days=370)).isoformat()
     headlines = news_service.get_feed(tickers).get("items", [])[:30] if tickers else []
@@ -181,7 +183,8 @@ def view_chat(chat_id: int) -> dict | None:
         if hasattr(provider, "suggestions") and provider.suggestions(content):
             answer["suggestions"] = m["id"]
         usage = json.loads(m["usage"] or "{}")
-        answer.update(provider.cost(chat["model"], usage))
+        for unit, amount in provider.cost(chat["model"], usage).items():
+            answer[unit] = round(answer.get(unit, 0) + amount, 4)
         answer["cut_short"] = usage.get("stop") == "length"
     return {"id": chat["id"], "title": chat["title"], "web": bool(chat["web"]),
             "model": f"{chat['provider']}:{chat['model']}", "messages": messages}
@@ -317,7 +320,7 @@ def _spaced(events: Generator[dict, None, Reply]) -> Generator[dict, None, Reply
 def _log(provider: ModuleType, exc: Exception) -> None:
     if isinstance(exc, ai_providers.Refused):  # the service's own words, without the key
         detail = exc.detail[:300]
-        for name in ("GEMINI_API_KEY", "LUMO_API_KEY", "OLLAMA_API_KEY"):
+        for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "LUMO_API_KEY", "OLLAMA_API_KEY"):
             key = ai_providers.setting(name)
             detail = detail.replace(key, "***") if key else detail
         logger.warning("%s refused a question: %s: %s", provider.LABEL, exc, detail)

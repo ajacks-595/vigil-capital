@@ -100,9 +100,19 @@ def init_security(app: Flask) -> None:
     )
 
     hops = int(app.config.get("PROXY_FIX_HOPS") or 0)
-    if hops > 0:  # trust X-Forwarded-* from this many reverse proxies
+    # X-Forwarded-For and -Host prove nothing if anyone can connect and send them: a new
+    # address with each guess would get round the lockout, a made-up host round
+    # ALLOWED_HOSTS. So they count only when ALLOWED_CLIENTS keeps others out.
+    app.config["_TRUST_FORWARDED"] = trusted = hops > 0 and bool(app.config["_CLIENT_NETWORKS"])
+    if hops > 0:
         from werkzeug.middleware.proxy_fix import ProxyFix
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops)
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops,
+                                x_host=hops if trusted else 0)
+        if not trusted:
+            logger.warning(
+                "PROXY_FIX_HOPS is set without ALLOWED_CLIENTS, so the forwarded host and "
+                "client address aren't trusted, and wrong passwords from everyone behind "
+                "the proxy count together. Set ALLOWED_CLIENTS to your proxy's address.")
 
     app.register_blueprint(bp)
     app.before_request(_guard)
@@ -174,10 +184,18 @@ def _create_private(path: str, text: str) -> bool:
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
-        os.link(tmp, path)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            return False
+        except OSError:  # a filesystem without hard links, as on some network shares
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                return False
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
         return True
-    except FileExistsError:
-        return False
     finally:
         os.unlink(tmp)
 
@@ -385,19 +403,19 @@ def login():
     target = _safe_next(request.values.get("next"))
     error, status = None, 200
     if request.method == "POST":
-        client = request.remote_addr or "unknown"
+        client = ((request.remote_addr if current_app.config["_TRUST_FORWARDED"]
+                   else _peer_address()) or "unknown")
         key = f"authfail:{client}"
-        entry = cache.get_entry(key)
-        failures = int(entry["value"].get("n", 0)) if entry and entry["fresh"] else 0
-        if failures >= MAX_FAILURES:
+        # Counted before the slow check, so guesses sent together can't slip past.
+        attempt = cache.claim_attempt(key, MAX_FAILURES, LOCKOUT_SECONDS)
+        if attempt is None:
             error, status = "Too many failed attempts. Try again in 15 minutes.", 429
         elif check_password_hash(pw_hash, request.form.get("password", "")):
             cache.delete(key)
             _sign_in(pw_hash)
             return redirect(target)
         else:
-            cache.set_value(key, {"n": failures + 1}, LOCKOUT_SECONDS)
-            logger.warning("failed login from %s (%d)", client, failures + 1)
+            logger.warning("failed login from %s (%d)", client, attempt)
             error, status = "Incorrect password.", 401
     return render_template("login.html", error=error, next=target), status
 

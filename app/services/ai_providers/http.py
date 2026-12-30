@@ -1,5 +1,5 @@
-"""Streamed replies from the services without a client library here (Google, Proton and
-Ollama).
+"""Streamed replies: from the services without a client library here (Google, Proton and
+Ollama), and `with_pings` for the one with.
 
 A model can think, or an Ollama without a graphics card can read, for minutes without
 sending a byte. The page must still hear something, or a proxy closes it, and closing
@@ -15,8 +15,10 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from typing import Any
 from urllib.parse import urlsplit
 
 from .base import PING_SECONDS, AIError
@@ -125,6 +127,43 @@ class _Call:
         if self.sock is not None:
             with contextlib.suppress(OSError, ValueError):
                 self.sock.shutdown(socket.SHUT_RDWR)
+
+
+def with_pings(open_events: Callable[[], AbstractContextManager[Iterable[Any]]]) -> Iterator[Any]:
+    """The events of a service's own library, and None whenever it has been quiet for a
+    while. They are read on a thread, as the library only returns when one arrives."""
+    items: queue.Queue = queue.Queue()
+    stopped = threading.Event()
+
+    def read() -> None:
+        try:
+            with open_events() as events:  # leaving this closes the connection
+                for event in events:
+                    if stopped.is_set():
+                        return
+                    items.put(event)
+            items.put(_END)
+        except Exception as exc:  # noqa: BLE001 - raised again in the request's thread
+            items.put(exc)
+
+    threading.Thread(target=read, name="ai-reply", daemon=True).start()
+    end = time.monotonic() + _LIMIT_SECONDS
+    try:
+        while True:
+            if time.monotonic() > end:
+                raise AIError("The answer took too long and was stopped.")
+            try:
+                item = items.get(timeout=PING_SECONDS)
+            except queue.Empty:
+                yield None
+                continue
+            if item is _END:
+                return
+            if isinstance(item, Exception):
+                raise item
+            yield item
+    finally:
+        stopped.set()
 
 
 def post_lines(url: str, headers: dict[str, str], body: dict) -> Iterator[str | None]:

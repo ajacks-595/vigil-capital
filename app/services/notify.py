@@ -2,14 +2,16 @@
 
 Fire-and-forget: never raises into a request. Alert delivery runs on a
 background thread so a slow or dead webhook can't stall page loads. Alerts are
-deduped via the cache table so the same (ticker, state) can't spam on every
+deduped via the cache table so the same (holding, state) can't spam on every
 poll. Configured entirely from settings (webhook type + URL) — no secrets in
 code. Webhook URLs embed a secret token, so they are never echoed back in
 errors or logs.
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
+import socket
 import threading
 from urllib.parse import urlsplit
 
@@ -26,7 +28,7 @@ try:  # requests ships with yfinance in the image; guard so imports never fail
 except Exception:  # pragma: no cover
     requests = None
 
-_DEDUPE_TTL = 60 * 60 * 24  # a given (ticker, alert) notifies at most once/day
+_DEDUPE_TTL = 60 * 60 * 24  # a given (holding, alert) notifies at most once/day
 _RETRY_TTL = 15 * 60        # after a failed delivery, retry no sooner than this
 _TIMEOUT = (3.05, 5)        # (connect, read) seconds
 _ALERTABLE = {"target_hit", "stop_breached"}
@@ -55,6 +57,8 @@ def _redact(url: str) -> str:
 def _post(wtype: str, url: str, message: str) -> tuple[bool, str]:
     if requests is None:
         return False, "HTTP client unavailable"
+    if _link_local(url):
+        return False, "that address isn't allowed"
     try:
         # No redirects: the message goes to the configured address or nowhere.
         resp = requests.post(url, json=_payload(wtype, message), timeout=_TIMEOUT,
@@ -77,6 +81,21 @@ def _usable(wtype: str, url: str) -> str | None:
     if not (url.startswith("http://") or url.startswith("https://")):
         return "webhook URL must be http(s)"
     return None
+
+
+def _link_local(url: str) -> bool:
+    """Does the address lead to a link-local one, where cloud servers keep their own
+    credentials? Private addresses are allowed: a home Mattermost has one."""
+    try:
+        parts = urlsplit(url)
+        found = socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
+    except (OSError, ValueError):
+        return False  # the request itself will fail and say so
+    for *_, sockaddr in found:
+        ip = ipaddress.ip_address(str(sockaddr[0]).split("%")[0])
+        if (getattr(ip, "ipv4_mapped", None) or ip).is_link_local:
+            return True
+    return False
 
 
 def send(message: str) -> tuple[bool, str]:
@@ -110,9 +129,19 @@ def _spawn(target, *args) -> None:
     threading.Thread(target=target, args=args, daemon=True).start()
 
 
+def _price(amount: float | None, currency: str | None) -> str:
+    """A share price as its exchange quotes it: $171.50, £12.30, 512.00p, 44.10 EUR."""
+    if amount is None:
+        return "unknown"
+    if currency in ("GBp", "GBX"):
+        return f"{amount:,.2f}p"
+    symbol = {"USD": "$", "GBP": "£"}.get(currency or "")
+    return f"{symbol}{amount:,.2f}" if symbol else f"{amount:,.2f} {currency or ''}".strip()
+
+
 def notify_alerts(holdings: list[dict]) -> None:
     """Queue a notification for any holding at target_hit / stop_breached,
-    deduped per (ticker, state) for 24h. Best-effort — swallows all errors."""
+    deduped per (holding, state) for 24h. Best-effort — swallows all errors."""
     try:
         wtype, url = _config()
         if _usable(wtype, url):
@@ -122,7 +151,7 @@ def notify_alerts(holdings: list[dict]) -> None:
             state = h.get("alert_state")
             if state not in _ALERTABLE:
                 continue
-            key = f"notified:{h.get('ticker')}:{state}"
+            key = f"notified:{h.get('id')}:{h.get('ticker')}:{state}"
             entry = cache.get_entry(key)
             if entry and entry["fresh"]:
                 continue
@@ -131,10 +160,12 @@ def notify_alerts(holdings: list[dict]) -> None:
             cache.set_value(key, {"sent": False}, _RETRY_TTL)
             label = ("🎯 target hit" if state == "target_hit"
                      else "🛑 stop-loss breached")
+            unit = h.get("quote_currency") or h.get("currency")
+            levels = ", ".join(f"{name} {_price(h[key_], unit)}" for name, key_ in (
+                ("target", "target_price"), ("stop", "stop_loss")) if h.get(key_) is not None)
             pending.append((key, (
-                f"Vigil Capital — {h.get('ticker')}: {label} · "
-                f"price {h.get('current_price_usd')} "
-                f"(target {h.get('target_price')}, stop {h.get('stop_loss')})")))
+                f"Vigil Capital — {h.get('ticker')} ({h.get('account_type') or 'GIA'}): {label} · "
+                f"price {_price(h.get('current_price_usd'), unit)} ({levels})")))
         if pending:
             _spawn(_deliver, wtype, url, pending, current_app.config["DB_PATH"])
     except Exception as exc:  # noqa: BLE001

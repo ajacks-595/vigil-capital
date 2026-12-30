@@ -94,6 +94,24 @@ def set_value(key: str, value: Any, ttl_seconds: int,
     db.commit()
 
 
+def claim_attempt(key: str, limit: int, ttl_seconds: int) -> int | None:
+    """Count one more attempt under `key` and return the number so far, or None once
+    `limit` have been used up. Read and written in one transaction, so attempts made at
+    the same moment in different workers are all counted."""
+    db = get_db()
+    db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        entry = get_entry(key, conn=db)
+        used = int(entry["value"].get("n", 0)) if entry and entry["fresh"] else 0
+        if used < limit:
+            set_value(key, {"n": used + 1}, ttl_seconds, conn=db)  # commits
+            return used + 1
+        return None
+    finally:
+        db.rollback()
+
+
 def delete(key: str, conn: sqlite3.Connection | None = None) -> None:
     db = conn or get_db()
     db.execute("DELETE FROM cache WHERE key IN (?, ?)", (key, _FAIL + key))

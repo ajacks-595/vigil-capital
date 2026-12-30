@@ -5,13 +5,14 @@ of past dividends still to be confirmed.
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 from .. import cache
 from .. import repository as repo
 from ..core.portfolio import (
     MAX_PENDING_GRACE_DAYS,
+    TAX_FREE_ACCOUNTS,
     compute_portfolio,
     compute_realised_series,
     dividends_to_confirm,
@@ -116,10 +117,12 @@ def ensure_dividends_synced(holdings: list[dict], purchases_by: dict,
     """Lazily sync yfinance dividend rows, at most once per dividend-cache TTL per
     holding (a `divsync:<ticker>:<id>` marker). Gating on a marker rather than "has zero
     rows" means a dividend-less holding isn't re-synced on every build. Due tickers
-    are synced concurrently."""
-    map_in_app_context(sync_and_mark, [
-        h for h in holdings if _needs_schedule(h, purchases_by, sales_by)
-        and not cache.is_fresh(_sync_marker(h))])
+    are synced concurrently; a share held in two accounts is asked for once."""
+    due: dict[str, list[dict]] = {}
+    for h in holdings:
+        if _needs_schedule(h, purchases_by, sales_by) and not cache.is_fresh(_sync_marker(h)):
+            due.setdefault(h["ticker"], []).append(h)
+    map_in_app_context(lambda same: [sync_and_mark(h) for h in same], due.values())
 
 
 # --------------------------------------------------------------------------- #
@@ -151,9 +154,12 @@ def build_portfolio(book: str | None = None) -> dict:
     if wanted is not None:
         # VCAP-02: UK tax allowances apply per person across all books.
         data["tax_years"] = compute_portfolio(
-            everything, purchases_by, dividends_by, {}, fx, settings,
+            [h for h in everything if h.get("account_type") not in TAX_FREE_ACCOUNTS],
+            purchases_by, dividends_by, {}, fx, settings,
             sales_by_holding=sales_by, interest=interest)["tax_years"]
     data["book_counts"] = repo.count_holdings_by_book()
+    tickers = Counter(h["ticker"] for h in everything)
+    data["in_two_accounts"] = sorted(t for t, n in tickers.items() if n > 1)
     return data
 
 
@@ -315,6 +321,9 @@ def dividends_before_tax() -> list[dict]:
         return []
     purchases_by, sales_by = load_trades()
     fx = get_fx([d.get("currency") for d in rows])
+    schedule = {(a["holding_id"], a["ex_date"]): a
+                for a in repo.list_dividends(source="yfinance")
+                } if any(d.get("amount_per_share") is None for d in rows) else {}
     out = []
     for d in rows:
         h, pct = holdings[d["holding_id"]], taxed[d["holding_id"]]
@@ -324,9 +333,7 @@ def dividends_before_tax() -> list[dict]:
             on or today + timedelta(days=1), today)
         announced = d
         if d.get("amount_per_share") is None and d.get("ex_date"):
-            announced = next((a for a in repo.list_dividends(holding_id=h["id"],
-                                                             source="yfinance")
-                              if a["ex_date"] == d["ex_date"]), d)
+            announced = schedule.get((h["id"], d["ex_date"]), d)
         gross = _gross_gbp(announced, h, shares or 0, fx)
         got = d["amount_received_gbp"]
         if gross and looks_before_tax(got, gross, pct):

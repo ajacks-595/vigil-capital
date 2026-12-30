@@ -1,10 +1,11 @@
 """Claude, through Anthropic's own library."""
 from __future__ import annotations
 
-import time
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
-from .base import PING_SECONDS, AIError, Model, Reply, add_source, setting, with_choice
+from . import http
+from .base import AIError, Model, Reply, add_source, setting, with_choice
 
 if TYPE_CHECKING:
     import anthropic
@@ -69,25 +70,28 @@ def converse(chat: dict, messages: list[dict[str, Any]]):
         extra["tools"] = [WEB_SEARCH]
     if chat["model"].startswith(_FALLBACK_MODELS):
         extra["betas"], extra["fallbacks"] = [_FALLBACK_BETA], "default"
-    last = time.monotonic()
-    with _client().beta.messages.stream(
-        model=chat["model"], max_tokens=_MAX_TOKENS, system=chat["system"],
-        messages=messages,  # type: ignore[arg-type]
-        thinking={"type": "adaptive"}, output_config={"effort": "medium"},
-        cache_control={"type": "ephemeral"}, **extra,
-    ) as stream:
-        for event in stream:
-            out = None
-            if event.type == "text":
-                out = {"type": "text", "text": event.text}
-            elif event.type == "content_block_start" and event.content_block.type == "server_tool_use":
-                out = {"type": "status", "text": "Searching the web"}
-            elif time.monotonic() - last > PING_SECONDS:
-                out = {"type": "ping"}
-            if out:
-                last = time.monotonic()
-                yield out
-        final = stream.get_final_message()
+    client = _client()  # here, as the thread that reads has no app to ask for the key
+    opened: list[Any] = []
+
+    @contextmanager
+    def stream():
+        with client.beta.messages.stream(
+            model=chat["model"], max_tokens=_MAX_TOKENS, system=chat["system"],
+            messages=messages,  # type: ignore[arg-type]
+            thinking={"type": "adaptive"}, output_config={"effort": "medium"},
+            cache_control={"type": "ephemeral"}, **extra,
+        ) as events:
+            opened.append(events)
+            yield events
+
+    for event in http.with_pings(stream):
+        if event is None:
+            yield {"type": "ping"}
+        elif event.type == "text":
+            yield {"type": "text", "text": event.text}
+        elif event.type == "content_block_start" and event.content_block.type == "server_tool_use":
+            yield {"type": "status", "text": "Searching the web"}
+    final = opened[0].get_final_message()
     return Reply([b.to_dict(mode="json") for b in final.content], _usage(final),
                  _STOPS.get(final.stop_reason or "", "end"))
 

@@ -142,6 +142,18 @@ def _resolve_fx_rate(price_currency, fx_rate, trade_date):
         return fx_rate
 
 
+def _rate_after_edit(existing: dict, fields: dict, date_key: str) -> dict:
+    """The edited fields, with the exchange rate they now need: a USD trade whose date or
+    currency changed gets the new day's rate, unless the edit gives one."""
+    now = {**existing, **fields}
+    if now["price_currency"] != "USD":
+        return {**fields, "fx_rate": None}
+    if fields.get("fx_rate") is not None or all(
+            now[k] == existing[k] for k in ("price_currency", date_key)):
+        return fields
+    return {**fields, "fx_rate": _resolve_fx_rate("USD", None, now[date_key])}
+
+
 def _default_alert_threshold() -> float:
     v = parse_number(repo.get_setting("alert_threshold_pct", 5.0))
     return v if v is not None and 0 <= v <= 100 else 5.0
@@ -349,7 +361,8 @@ def edit_purchase(purchase_id: int):
                 purchases=others + [{**existing, **fields}],
                 message="cannot update purchase: existing sale(s) depend on these shares",
             )
-    return api_ok(repo.update_purchase(purchase_id, fields))
+    return api_ok(repo.update_purchase(
+        purchase_id, _rate_after_edit(existing, fields, "purchase_date")))
 
 
 @bp.delete("/purchases/<int:purchase_id>")
@@ -423,7 +436,7 @@ def edit_sale(sale_id: int):
         hid = existing["holding_id"]
         others = [s for s in repo.list_sales(holding_id=hid) if s["id"] != sale_id]
         _check_no_oversell(hid, others + [{**existing, **fields}])
-    return api_ok(repo.update_sale(sale_id, fields))
+    return api_ok(repo.update_sale(sale_id, _rate_after_edit(existing, fields, "sale_date")))
 
 
 @bp.delete("/sales/<int:sale_id>")
@@ -501,6 +514,10 @@ def edit_dividend(dividend_id: int):
     h = repo.get_holding(existing["holding_id"]) or {}
     fields = _dividend_fields(_payload(), partial=True,
                               holding_currency=h.get("currency") or "USD")
+    now = {**existing, **fields}
+    if (now["status"] == "received" and now["amount_per_share"] is None
+            and now["amount_received_gbp"] is None):
+        return api_error("enter what you received, or the amount per share")
     return api_ok(repo.update_dividend(dividend_id, fields))
 
 

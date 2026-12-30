@@ -152,15 +152,16 @@ def sparklines():
         return api_error(err)
     out = {}
     holdings = dashboard.open_holdings(book)
+    tickers = sorted({h["ticker"] for h in holdings})  # once each, if in two accounts
     histories = map_in_app_context(
-        lambda h: price_service.get_price_history(h["ticker"], "1mo"), holdings,
-        needs_io=lambda h: not cache.is_fresh(f"hist:{h['ticker'].upper()}:1mo"))
-    for h, pts in zip(holdings, histories, strict=True):
+        lambda t: price_service.get_price_history(t, "1mo"), tickers,
+        needs_io=lambda t: not cache.is_fresh(f"hist:{t.upper()}:1mo"))
+    for ticker, pts in zip(tickers, histories, strict=True):
         closes = [p["close"] for p in pts]
         change = None
         if len(closes) >= 2 and closes[0]:
             change = round((closes[-1] - closes[0]) / closes[0] * 100, 2)
-        out[h["ticker"]] = {"points": closes, "change_pct": change}
+        out[ticker] = {"points": closes, "change_pct": change}
     return api_ok(out)
 
 
@@ -194,8 +195,9 @@ def restore():
         ticker = str((row or {}).get("ticker") or "").strip().upper()
         if not TICKER_RE.match(ticker):
             return api_error(f"invalid ticker in backup: {ticker[:20]!r}")
+    settings, reset = _settings_from_backup(payload["tables"].get("settings"))
     try:
-        counts = import_all(payload)
+        counts = import_all({**payload, "tables": {**payload["tables"], "settings": settings}})
     except (ValueError, sqlite3.IntegrityError) as exc:
         # Nothing was changed (the import is atomic); the message is ours or
         # SQLite's constraint text, both safe to show.
@@ -207,7 +209,7 @@ def restore():
     for prefix in ("price:", "divmeta:", "divhist:", "divsync:", "news:", "fx:",
                    "hist:"):
         cache.clear_prefix(prefix)
-    return api_ok({"restored": counts})
+    return api_ok({"restored": counts, "settings_reset": reset})
 
 
 @bp.post("/notify/test")
@@ -242,7 +244,7 @@ def allocation():
     try:
         data = dashboard.build_portfolio(book=book)
         rows = [
-            {"ticker": h["ticker"], "value_gbp": h["current_value_gbp"],
+            {"ticker": h["ticker"], "account_type": h["account_type"], "value_gbp": h["current_value_gbp"],
              "pct": h["allocation_pct"]}
             for h in data["holdings"]
         ]
@@ -398,6 +400,22 @@ def settings_put():
     if error:
         return api_error(error)
     return api_ok(update_settings(clean))
+
+
+def _settings_from_backup(rows) -> tuple[list[dict], list[str]]:
+    """The backup's settings that would be accepted on the Settings panel, and the names
+    of those that wouldn't. Those get their defaults: a restore is for a bad day, so one
+    unusable setting shouldn't stop it."""
+    good, reset = [], []
+    for row in rows if isinstance(rows, list) else []:
+        key, value = (row.get("key"), row.get("value")) if isinstance(row, dict) else (None, None)
+        if not isinstance(key, str) or value in (None, ""):
+            continue
+        clean, error = _validate_settings({key: value})
+        good += [{"key": k, "value": v} for k, v in clean.items()]
+        if error:
+            reset.append(key)
+    return good, reset
 
 
 def _validate_settings(payload: dict) -> tuple[dict, str | None]:

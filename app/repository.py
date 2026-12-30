@@ -758,7 +758,8 @@ def create_dividend(*, holding_id: int, ex_date: str | None = None,
 # A broker's paid-on date can differ slightly from the announced pay date.
 ADOPT_PAY_DAYS = 7
 # The longest usual wait from ex-date to payment (UK trusts take about five weeks).
-ADOPT_EX_DAYS = 60
+# A monthly payer goes ex again before that, so its window is shorter.
+ADOPT_EX_DAYS, ADOPT_EX_DAYS_MONTHLY = 60, 40
 
 
 def _typed_record_of(holding_id: int, paid: str, amount: float) -> dict | None:
@@ -772,15 +773,19 @@ def _typed_record_of(holding_id: int, paid: str, amount: float) -> dict | None:
         "SELECT id, amount_received_gbp AS amount, note, "
         "  ABS(julianday(pay_date) - julianday(:paid)) AS pay_gap, "
         "  julianday(:paid) - julianday(ex_date) AS ex_gap "
-        "FROM dividends "
+        "FROM dividends d "
         "WHERE holding_id = :hid AND external_id IS NULL AND status = 'received' "
-        "AND (pay_gap <= :pay_days OR ex_gap BETWEEN 0 AND :ex_days) "
+        "AND (pay_gap <= :pay_days OR ex_gap BETWEEN 0 AND CASE WHEN 'monthly' = COALESCE("
+        "  d.frequency, (SELECT y.frequency FROM dividends y WHERE y.holding_id = d.holding_id "
+        "   AND y.source = 'yfinance' AND y.frequency IS NOT NULL ORDER BY y.ex_date DESC LIMIT 1)) "
+        "  THEN :monthly_days ELSE :ex_days END) "
         "AND (amount_received_gbp IS NULL "
         "     OR amount_received_gbp BETWEEN :amount * 0.6 AND :amount * 1.6) "
         "ORDER BY CASE WHEN pay_gap <= :pay_days THEN pay_gap ELSE 1000 + ex_gap END, "
         "ABS(COALESCE(amount_received_gbp, 0) - :amount) LIMIT 1",
         {"hid": holding_id, "paid": paid, "amount": amount,
-         "pay_days": ADOPT_PAY_DAYS, "ex_days": ADOPT_EX_DAYS}).fetchone()
+         "pay_days": ADOPT_PAY_DAYS, "ex_days": ADOPT_EX_DAYS,
+         "monthly_days": ADOPT_EX_DAYS_MONTHLY}).fetchone()
     return dict(row) if row else None
 
 

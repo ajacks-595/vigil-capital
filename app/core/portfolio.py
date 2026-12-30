@@ -1171,10 +1171,13 @@ def compute_portfolio(holdings: list[dict], purchases_by_holding: dict,
         for s, v in sorted(sector_totals.items(), key=lambda kv: kv[1], reverse=True)
     ]
     warnings = []
+    by_ticker: dict[str, float] = {}  # one company, whichever accounts it is in
     for c in computed:
-        ap = c.get("allocation_pct")
-        if ap is not None and ap >= HOLDING_CONCENTRATION_PCT:
-            warnings.append({"type": "holding", "label": c["ticker"], "pct": ap})
+        by_ticker[c["ticker"]] = by_ticker.get(c["ticker"], 0.0) + (c.get("current_value_gbp") or 0.0)
+    for ticker, v in by_ticker.items():
+        share = _round(_pct(v, total_value), 2) if total_value else None
+        if share is not None and share >= HOLDING_CONCENTRATION_PCT:
+            warnings.append({"type": "holding", "label": ticker, "pct": share})
     for row in sector_allocation:
         if (row["sector"] != "Unknown" and row["pct"] is not None
                 and row["pct"] >= SECTOR_CONCENTRATION_PCT):
