@@ -21,9 +21,12 @@ made for one UK investor running it on a home server.
 - **Prices come from Yahoo Finance**, through the unofficial yfinance library. Yahoo's
   data is meant for personal use. It can be late or wrong, and can stop working without
   notice.
-- **The Trading 212 sync and the AI review are experimental.** They follow each service's
-  published documentation and are tested against stand-ins, but haven't been used with
-  the real services yet. Both are off until you add a key.
+- **The Trading 212 sync is new.** It has been checked against real Invest and Stocks ISA
+  accounts, but only one person's. It can't import share splits, spin-offs or mergers:
+  after a sync, Vigil lists any share count that differs from Trading 212's.
+- **The AI review is experimental.** It follows each service's published documentation and
+  is tested against stand-ins, but hasn't been used with the real services yet.
+- Both are off until you add a key.
 
 > Architecture, data model, and API contract live in **[CLAUDE.md](CLAUDE.md)**.
 
@@ -33,7 +36,7 @@ made for one UK investor running it on a home server.
 - Live prices + automatic GBP/USD conversion.
 - Per-holding **price gain/loss** *and* **total return** (price + dividends) in £ and %.
 - **Realised profit over time** — chronological cumulative chart, period comparison table, and monthly/yearly breakdown of realised stock gains, received dividends, and total return, filterable by book (`swing`, `dividend`, `all`) and timeframe (`month`, `30d`, `90d`, `ytd`, `tax_year`, `1y`, `all`).
-- **Optional read-only Trading 212 sync (experimental)** — positions, filled orders, dividends, cash and interest from your Invest and Stocks ISA accounts (the API doesn't cover the SIPP or Cash ISA). Connect them under **Settings → Connections**, then use `⇄ Sync T212` or `⟳ Refresh`.
+- **Optional read-only Trading 212 sync** — positions, filled orders, dividends, cash and interest from your Invest and Stocks ISA accounts (the API doesn't cover the SIPP or Cash ISA). Connect them under **Settings → Connections**, then use `⇄ Sync T212` or `⟳ Refresh`.
 - Dividend schedule (ex/pay dates, frequency), **projected income**, and
   **received-income tracking** (30d / 12m / all-time) with manual correction.
 - **Upcoming dividend calendar** across all holdings, date-ordered, plus a

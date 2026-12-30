@@ -21,6 +21,7 @@ class Broker:
     def __init__(self):
         self.currency, self.positions, self.orders, self.dividends = "GBP", [], [], []
         self.transactions, self.cash, self.forbidden = [], None, set()
+        self.totals = {}  # totalValue and investments, when a test needs them
         self.per_minute, self.used, self.now, self.pages = 20, 0, 1_700_000_000.0, 0
 
     def next_minute(self):
@@ -29,7 +30,8 @@ class Broker:
 
     def get(self, url, params=None, **_kw):
         if "/history/" not in url:
-            body = {"currency": self.currency, "cash": self.cash} if "summary" in url else self.positions
+            body = ({"currency": self.currency, "cash": self.cash, **self.totals}
+                    if "summary" in url else self.positions)
             return Reply(200, body)
         reset = {"x-ratelimit-reset": str(self.now + 45)}
         if self.used >= self.per_minute:
@@ -219,3 +221,99 @@ def test_other_currencies_are_left_for_the_user(client, broker):
     broker.orders = [order(1, walletImpact={"currency": "EUR", "netValue": -10})]
     got = sync(client)
     assert ledger(client)[0] == [] and "settled in EUR" in got["needs_review"][0]
+
+
+# --------------------------------------------------------------------------- #
+# Found by the first sync with a real account, 2026-12-30
+# --------------------------------------------------------------------------- #
+
+def payment(ref, amount, days):
+    return {"ticker": "NVDA_US_EQ", "reference": ref, "amount": amount, "quantity": 100,
+            "paidOn": D(days) + "T09:00:00Z"}
+
+
+def received(c, *rows):
+    hid = c.post("/api/holdings", json={"ticker": "NVDA"}).get_json()["data"]["id"]
+    for r in rows:
+        assert c.post(f"/api/holdings/{hid}/dividends", json=r).status_code == 201
+    return hid
+
+
+def income(c):
+    with c.application.app_context():
+        return [(d["ex_date"], d["pay_date"], d["amount_received_gbp"], bool(d["external_id"]))
+                for d in repo.list_dividends(status="received")]
+
+
+@pytest.mark.parametrize("mine", [
+    {"ex_date": D(-45)},                       # "Received" stores no pay date if Yahoo has none
+    {"ex_date": D(-45), "pay_date": D(-37)},   # or the user guessed one
+])
+def test_a_dividend_confirmed_by_its_ex_date_is_not_added_again(client, broker, mine):
+    received(client, {**mine, "amount_received_gbp": 40.0})
+    broker.dividends = [payment("r1", 40.01, -10)]  # five weeks later, as UK trusts pay
+    sync(client)
+    sync(client)
+    assert income(client) == [(D(-45), D(-10), 40.01, True)]
+
+
+def test_equal_monthly_payments_pair_up_in_order(client, broker):
+    received(client, *({"ex_date": D(d), "amount_received_gbp": 20.0} for d in (-75, -45, -15)))
+    broker.dividends = [payment(f"r{d}", 20.0, d) for d in (-1, -31, -61, -91)]  # newest first
+    sync(client)
+    assert {row[:2] for row in income(client)} == {
+        (D(-75), D(-61)), (D(-45), D(-31)), (D(-15), D(-1)), (None, D(-91))}
+
+
+def test_an_unlike_or_later_payment_is_still_added(client, broker):
+    received(client, {"ex_date": D(-45), "amount_received_gbp": 40.0},
+             {"ex_date": D(-5), "amount_received_gbp": 7.0})
+    broker.dividends = [payment("before", 7.0, -8), payment("bigger", 90.0, -30)]
+    sync(client)
+    assert len(client.get("/api/dividends/history").get_json()["data"]) == 4
+
+
+def test_dividends_an_earlier_sync_doubled_are_joined(client, broker):
+    received(client, {"ex_date": D(-45), "amount_received_gbp": 40.0, "note": "mine"})
+    broker.dividends = [payment("r1", 38.0, -10)]
+    with client.application.app_context():  # as the first version left it
+        repo.insert_dividend_if_new(
+            holding_id=repo.list_holdings()[0]["id"], pay_date=D(-10), shares_at_record=100,
+            amount_received_gbp=1.0, external_id="t212:div:r1", note="Trading 212")
+        repo.get_db().execute("UPDATE dividends SET amount_received_gbp = 38 WHERE amount_received_gbp = 1")
+        repo.commit()
+    assert len(income(client)) == 2
+    sync(client)
+    assert income(client) == [(D(-45), D(-10), 38.0, True)]
+    with client.application.app_context():
+        note = repo.list_dividends(status="received")[0]["note"]
+    assert note == "mine; was £40.00 before the Trading 212 sync"
+    assert client.get("/api/portfolio").get_json()["data"]["summary"]["income_all_time_gbp"] == 38.0
+
+
+def test_a_trade_paid_from_a_dollar_balance_is_imported(client, broker, yahoo):
+    yahoo.fx_on_date[D(-10)] = yahoo.fx_on_date[D(-3)] = 0.8
+    in_dollars = {"currency": "USD", "fxRate": 1, "taxes": []}
+    broker.orders = [
+        order(2, qty=4, side="SELL", days=-3, walletImpact={**in_dollars, "netValue": 60}),
+        order(1, qty=10, walletImpact={**in_dollars, "netValue": -100})]
+    broker.positions = [{"quantity": 6, "instrument": {"ticker": "NVDA_US_EQ"}}]
+    got = sync(client)
+    assert got["needs_review"] == [] and got["mismatches"] == []
+    h = client.get("/api/portfolio").get_json()["data"]["holdings"][0]
+    assert (h["shares"], h["cost_gbp"], h["realised_gain_gbp"]) == (6, 48.0, 16.0)
+
+
+@pytest.mark.parametrize("cash,totals,expected", [
+    # Card money is in the total only: 1,000 less 700 of shares, not the 25 listed.
+    ({"availableToTrade": 20, "inPies": 5}, {"totalValue": 1000, "investments": {"currentValue": 700}}, 300),
+    ({"availableToTrade": 300}, {"totalValue": 1000, "investments": {"currentValue": 700}}, 300),
+    # The two figures a moment apart, or no total: the listed cash stands.
+    ({"availableToTrade": 300}, {"totalValue": 999, "investments": {"currentValue": 700}}, 300),
+    ({"availableToTrade": 300}, {"totalValue": 1000}, 300),
+])
+def test_cash_includes_money_only_in_the_total(client, broker, cash, totals, expected):
+    broker.cash, broker.totals = cash, totals
+    sync(client)
+    account, = client.get("/api/accounts").get_json()["data"]
+    assert account["cash_gbp"] == expected

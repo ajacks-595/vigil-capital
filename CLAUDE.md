@@ -546,8 +546,10 @@ alert band 0–100.
     only new pages are read. A history too long for the rate limit (20 requests/min)
     is fetched over several syncs, resuming where it stopped.
   - GBP accounts only. Two accounts, two keys, and `conflicts`: see §8b.
-  - A dividend you already confirmed is adopted, not added: same holding, within 7
-    days, similar amount. The broker's figure replaces the estimate (kept in `note`).
+  - A dividend you already confirmed is adopted, not added: same holding, similar amount,
+    and either paid within 7 days of your date or gone ex in the 60 days before. ("Received"
+    often stores only the ex-date.) The broker's date and figure replace yours (kept in
+    `note`). Each sync also joins pairs that an earlier version stored twice.
   - `needs_review` lists records not imported (splits and other corporate actions,
     unexpected currencies); `mismatches` lists share counts that differ from the
     broker's. The UI shows both after a sync.
@@ -653,6 +655,11 @@ Keys: §8d. What the API can do (docs checked 2026-12-29, v0 beta):
   `history:transactions` permission; without it the rest still syncs.
 - Dividend `amount` is the pounds paid; `grossAmountPerShare` is before tax, in
   `tickerCurrency`.
+- A trade can be settled in USD, and is then stored in USD with that day's rate.
+- The summary's `cash` leaves out money set aside for the Trading 212 card, so the balance
+  is `totalValue` less the investments when that is more.
+- Splits, spin-offs and mergers are not trades: they are listed for the user (or missing
+  from the history altogether), and the share count then differs until typed in.
 
 **Typed trades are never doubled.** If every typed trade in a holding matches a broker
 trade (same side, 3 days, 0.5% of the shares), they become the broker's records.
@@ -712,9 +719,9 @@ Adding a service: a module with the parts listed in `ai_providers/base.py`, one 
 - **Gemini's website and Antigravity** (checked 2026-12-29): there is no official way to
   use the first from here, and Google forbids using Antigravity's sign-in in other
   software or its tool as a general AI backend.
-- None of the four, nor Trading 212, has been called for real yet: the tests use stand-ins
-  that speak the published formats. The README calls both experimental; change that once
-  they have been.
+- None of the four has been called for real yet: the tests use stand-ins that speak the
+  published formats. The README calls them experimental; change that once they have been.
+  (Trading 212 was first synced with real Invest and ISA accounts on 2026-12-30.)
 
 ---
 

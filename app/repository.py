@@ -757,6 +757,66 @@ def create_dividend(*, holding_id: int, ex_date: str | None = None,
 
 # A broker's paid-on date can differ slightly from the announced pay date.
 ADOPT_PAY_DAYS = 7
+# The longest usual wait from ex-date to payment (UK trusts take about five weeks).
+ADOPT_EX_DAYS = 60
+
+
+def _typed_record_of(holding_id: int, paid: str, amount: float) -> dict | None:
+    """The user's own record of a payment the broker reports, if there is one.
+
+    The user usually confirmed the *projected* amount, which is before tax and at
+    another FX rate, so a similar amount is enough. "Received" on the calendar often
+    stores only the ex-date, because Yahoo has no pay date for many shares, so a record
+    matches by its pay date or by going ex in the weeks before the payment."""
+    row = get_db().execute(
+        "SELECT id, amount_received_gbp AS amount, note, "
+        "  ABS(julianday(pay_date) - julianday(:paid)) AS pay_gap, "
+        "  julianday(:paid) - julianday(ex_date) AS ex_gap "
+        "FROM dividends "
+        "WHERE holding_id = :hid AND external_id IS NULL AND status = 'received' "
+        "AND (pay_gap <= :pay_days OR ex_gap BETWEEN 0 AND :ex_days) "
+        "AND (amount_received_gbp IS NULL "
+        "     OR amount_received_gbp BETWEEN :amount * 0.6 AND :amount * 1.6) "
+        "ORDER BY CASE WHEN pay_gap <= :pay_days THEN pay_gap ELSE 1000 + ex_gap END, "
+        "ABS(COALESCE(amount_received_gbp, 0) - :amount) LIMIT 1",
+        {"hid": holding_id, "paid": paid, "amount": amount,
+         "pay_days": ADOPT_PAY_DAYS, "ex_days": ADOPT_EX_DAYS}).fetchone()
+    return dict(row) if row else None
+
+
+def _adopt_dividend(typed: dict, external_id: str, paid: str, amount: float,
+                    shares: float | None) -> None:
+    """Make the user's record the broker's: its date and amount are what was really
+    paid. A differing amount is kept in the note. Does not commit."""
+    old, note = typed["amount"], typed["note"]
+    if old is not None and abs(old - amount) >= 0.02:
+        note = "; ".join(filter(None, (note, f"was £{old:.2f} before the Trading 212 sync")))
+    get_db().execute(
+        "UPDATE dividends SET external_id = ?, pay_date = ?, amount_received_gbp = ?, "
+        "shares_at_record = COALESCE(?, shares_at_record), note = ? WHERE id = ?",
+        (external_id, paid, amount, shares, note, typed["id"]))
+
+
+def merge_doubled_dividends(account_type: str) -> int:
+    """Join broker payments to the user's own records of them where both are stored.
+
+    Syncs before 2026-12-30 missed records that had only an ex-date. Oldest first, so
+    a run of equal monthly payments pairs up in order. Does not commit."""
+    db = get_db()
+    merged = 0
+    for b in db.execute(
+            "SELECT d.* FROM dividends d JOIN holdings h ON h.id = d.holding_id "
+            "WHERE h.account_type = ? AND d.status = 'received' AND d.ex_date IS NULL "
+            "AND d.external_id LIKE 't212:div:%' AND d.pay_date IS NOT NULL "
+            "AND d.amount_received_gbp IS NOT NULL ORDER BY d.pay_date, d.id",
+            (account_type,)).fetchall():
+        typed = _typed_record_of(b["holding_id"], b["pay_date"], b["amount_received_gbp"])
+        if typed:
+            db.execute("DELETE FROM dividends WHERE id = ?", (b["id"],))
+            _adopt_dividend(typed, b["external_id"], b["pay_date"],
+                            b["amount_received_gbp"], b["shares_at_record"])
+            merged += 1
+    return merged
 
 
 def insert_dividend_if_new(*, holding_id: int, ex_date: str | None = None,
@@ -769,12 +829,7 @@ def insert_dividend_if_new(*, holding_id: int, ex_date: str | None = None,
                            note: str | None = None, external_id: str,
                            commit: bool = True) -> int | None:
     """Insert a broker dividend iff `external_id` is not already present, adopting
-    the user's own record of the same payment to prevent doubling (VCAP-01).
-
-    The user usually confirmed the *projected* amount, which is before tax and at
-    another FX rate, so the match is on date (within ADOPT_PAY_DAYS) and a similar
-    amount, not an equal one. The broker's figure is what was really paid: it
-    replaces a differing amount, with the old one kept in the note."""
+    the user's own record of the same payment to prevent doubling (VCAP-01)."""
     db = get_db()
     existing = db.execute(
         "SELECT id FROM dividends WHERE external_id = ?", (external_id,)
@@ -782,26 +837,10 @@ def insert_dividend_if_new(*, holding_id: int, ex_date: str | None = None,
     if existing:
         return None
     if pay_date and amount_received_gbp is not None:
-        manual = db.execute(
-            "SELECT id, amount_received_gbp AS amount, note FROM dividends "
-            "WHERE holding_id = ? AND external_id IS NULL AND status = 'received' "
-            "AND ABS(julianday(pay_date) - julianday(?)) <= ? "
-            "AND (amount_received_gbp IS NULL "
-            "     OR amount_received_gbp BETWEEN ? * 0.6 AND ? * 1.6) "
-            "ORDER BY ABS(julianday(pay_date) - julianday(?)), "
-            "ABS(COALESCE(amount_received_gbp, 0) - ?) LIMIT 1",
-            (holding_id, pay_date, ADOPT_PAY_DAYS, amount_received_gbp,
-             amount_received_gbp, pay_date, amount_received_gbp),
-        ).fetchone()
-        if manual:
-            old, new_note = manual["amount"], manual["note"]
-            if old is not None and abs(old - amount_received_gbp) >= 0.02:
-                new_note = "; ".join(filter(None, (
-                    new_note, f"was £{old:.2f} before the Trading 212 sync")))
-            db.execute(
-                "UPDATE dividends SET external_id = ?, amount_received_gbp = ?, "
-                "note = ? WHERE id = ?",
-                (external_id, amount_received_gbp, new_note, manual["id"]))
+        typed = _typed_record_of(holding_id, pay_date, amount_received_gbp)
+        if typed:
+            _adopt_dividend(typed, external_id, pay_date, amount_received_gbp,
+                            shares_at_record)
             if commit:
                 db.commit()
             return None

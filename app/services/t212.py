@@ -624,23 +624,26 @@ def _parse_order_item(item: dict[str, Any]) -> dict[str, Any] | None:
     wallet = _as_dict(fill.get("walletImpact"))
     fees = _extract_taxes_gbp(_first(wallet.get("taxes"), order.get("taxes")))
 
-    # walletImpact is in the account currency, which sync() has checked is GBP,
-    # even for US stocks. Those amounts are stored as GBP with no FX rate, so the
-    # calc engine never applies a second USD->GBP conversion.
+    # walletImpact is normally in pounds, even for US stocks, and is stored as GBP with
+    # no FX rate, so the calc engine never applies a second USD->GBP conversion. A trade
+    # paid from a dollar balance is in dollars: stored as USD, it gets that day's rate.
     price_currency = "GBP"
     net_val = parse_number(_first(wallet.get("netValue"), wallet.get("totalCost")))
     filled_val = parse_number(_first(order.get("filledValue"), item.get("filledValue")))
     fill_price = parse_number(_first(fill.get("price"), item.get("fillPrice")))
     if net_val is not None:
-        if str(wallet.get("currency") or "GBP").strip().upper() != "GBP":
-            raise NeedsReview(f"{what} (settled in {wallet['currency']}, not GBP)")
-        net_gbp = abs(net_val)
+        price_currency = str(wallet.get("currency") or "GBP").strip().upper()
+        if price_currency not in ("GBP", "USD"):
+            raise NeedsReview(f"{what} (settled in {price_currency})")
+        net = abs(net_val)
+        if price_currency == "USD":
+            fees = 0.0                   # `fees` is pounds; these stay in the price
         if side == "SELL":
-            gross = net_gbp + fees       # proceeds are stored before fees
-        elif net_gbp > fees:
-            gross = net_gbp - fees       # cost is stored before fees
+            gross = net + fees           # proceeds are stored before fees
+        elif net > fees:
+            gross = net - fees           # cost is stored before fees
         else:
-            gross, fees = net_gbp, 0.0
+            gross, fees = net, 0.0
         price_per_share = gross / shares
     elif filled_val is not None:
         price_currency = _trade_currency(order.get("currency") or "GBP", what)
@@ -791,6 +794,22 @@ def _require_gbp(summary: dict) -> str:
     return currency
 
 
+def _cash_balance(summary: dict) -> float | None:
+    """All the uninvested money in the account, in pounds.
+
+    The `cash` figures leave some of it out: money set aside for the Trading 212 card,
+    seen on a real account, is only in the total. So the balance is the total less the
+    investments whenever that is more."""
+    cash = _as_dict(summary.get("cash"))
+    parts = [parse_number(cash.get(k)) for k in ("availableToTrade", "reservedForOrders", "inPies")]
+    listed = sum(p or 0.0 for p in parts) if parts[0] is not None else None
+    total = parse_number(summary.get("totalValue"))
+    invested = parse_number(_as_dict(summary.get("investments")).get("currentValue"))
+    if total is None or invested is None:
+        return listed
+    return max(total - invested, listed or 0.0)
+
+
 def _sync_account(client: T212Client, account_type: str, default_book: str) -> dict:
     summary = client.get_account_summary()
     currency = _require_gbp(summary)
@@ -816,9 +835,7 @@ def _sync_account(client: T212Client, account_type: str, default_book: str) -> d
         missing.append("interest on cash: the API key needs the "
                        "“History: transactions” permission")
 
-    cash = _as_dict(summary.get("cash"))
-    parts = [parse_number(cash.get(k)) for k in ("availableToTrade", "reservedForOrders", "inPies")]
-    balance = sum(p or 0.0 for p in parts) if parts[0] is not None else None
+    balance = _cash_balance(summary)
     try:
         result = _store(positions, orders, dividends, transactions, default_book, account_type)
         result["needs_review"] += missing
@@ -836,7 +853,8 @@ def _sync_account(client: T212Client, account_type: str, default_book: str) -> d
         "account": {
             "account_type": account_type, "currency": currency,
             "total_value": summary.get("totalValue"),
-            "cash_available": cash.get("availableToTrade"), "cash": balance,
+            "cash_available": _as_dict(summary.get("cash")).get("availableToTrade"),
+            "cash": balance,
         },
     }
 
@@ -912,11 +930,10 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
             else:
                 counts["purchases_added" if o["side"] == "BUY" else "sales_added"] += 1
 
-    for raw in dividends:
-        parsed = _parse_dividend_item(raw)
-        if parsed is None:
-            counts["dividends_skipped"] += 1
-            continue
+    # Oldest first, so equal payments pair up in order with the ones typed in.
+    payments = [_parse_dividend_item(raw) for raw in dividends]
+    counts["dividends_skipped"] += payments.count(None)
+    for parsed in sorted(filter(None, payments), key=lambda p: p["pay_date"] or ""):
         added = repo.insert_dividend_if_new(
             holding_id=holding(parsed["ticker"]),
             pay_date=parsed["pay_date"],
@@ -931,6 +948,7 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
             commit=False,
         )
         counts["dividends_added" if added is not None else "dividends_skipped"] += 1
+    repo.merge_doubled_dividends(account_type)
 
     # Interest the user typed in stays as it is: the broker's starts after it.
     typed = [i["paid_date"] for i in repo.list_interest(account_type) if not i["external_id"]]
