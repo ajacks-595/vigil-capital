@@ -4,5 +4,5 @@
 
 pytest>=8.0,<9
 # Linters are pinned: a new release must not turn CI red by itself.
-ruff==0.16.10
+ruff==0.17.8
 pyright==1.1.414
