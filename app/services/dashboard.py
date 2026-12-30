@@ -29,6 +29,7 @@ from ..core.portfolio import (
 from . import fx as fx_service
 from . import notify as notify_service
 from . import prices as price_service
+from . import splits
 from .dividends import DEGRADED_META_TTL, sync_holding
 from .parallel import map_in_app_context
 
@@ -57,9 +58,17 @@ def book_filter(book: str | None) -> str | None:
 
 
 def load_trades() -> tuple[dict[int, list[dict]], dict[int, list[dict]]]:
-    """(purchases, sales) by holding, after filling in any missing FX rates."""
+    """(purchases, sales) by holding, in today's shares, after filling in any missing FX
+    rates."""
     fx_service.backfill_trade_rates()
-    return group_by_holding(repo.list_purchases()), group_by_holding(repo.list_sales())
+    return _trades_by_holding()
+
+
+def _trades_by_holding() -> tuple[dict[int, list[dict]], dict[int, list[dict]]]:
+    purchases, sales = group_by_holding(repo.list_purchases()), group_by_holding(repo.list_sales())
+    for hid, rows in group_by_holding(repo.list_splits()).items():
+        purchases[hid], sales[hid] = splits.restate(purchases[hid], sales[hid], rows)
+    return purchases, sales
 
 
 def get_fx(currencies) -> dict:
@@ -74,8 +83,7 @@ def get_fx(currencies) -> dict:
 def open_holdings(book: str | None = None) -> list[dict]:
     """Holdings still held, plus watch-list entries with no purchases. Sold ones
     need no quotes, sparklines or news."""
-    purchases = group_by_holding(repo.list_purchases())
-    sales = group_by_holding(repo.list_sales())
+    purchases, sales = _trades_by_holding()
     return [h for h in repo.list_holdings(book=book_filter(book))
             if not position_is_closed(purchases.get(h["id"], []), sales.get(h["id"], []))]
 

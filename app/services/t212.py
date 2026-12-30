@@ -57,7 +57,7 @@ from ..validation import (
     parse_number,
     valid_date,
 )
-from . import connections
+from . import connections, splits
 
 logger = logging.getLogger(__name__)
 
@@ -546,6 +546,9 @@ class NeedsReview(Exception):
     """A record that is real but can't be imported faithfully. The message says
     what it is, for the user to enter by hand."""
 
+    split_of: str | None = None  # the ticker, when it is a share split
+
+
 
 # Fills that are ordinary buys and sells. Everything else in the API's list
 # (STOCK_SPLIT, SPIN_OFF, SCRIP_STOCK_DIVIDENDS, ...) changes the share count
@@ -628,7 +631,9 @@ def _parse_order_item(item: dict[str, Any]) -> dict[str, Any] | None:
 
     kind = str(fill.get("type") or "").strip().upper() if has_fill else ""
     if kind not in _TRADE_FILLS:
-        raise NeedsReview(f"{what} ({kind.replace('_', ' ').lower()})")
+        exc = NeedsReview(f"{what} ({kind.replace('_', ' ').lower()})")
+        exc.split_of = ticker if kind == "STOCK_SPLIT" else None
+        raise exc
 
     wallet = _as_dict(fill.get("walletImpact"))
     fees = _extract_taxes_gbp(_first(wallet.get("taxes"), order.get("taxes")))
@@ -765,7 +770,7 @@ def _ext_id(parse: Callable[[dict], dict | None]) -> Callable[[dict], str | None
 
 _COUNTS = ("holdings_created", "purchases_added", "sales_added", "dividends_added",
            "interest_added", "orders_skipped", "dividends_skipped")
-_LISTS = ("needs_review", "mismatches", "conflicts")
+_LISTS = ("needs_review", "mismatches", "conflicts", "splits")
 
 
 def sync(client: T212Client | None = None) -> dict:
@@ -873,6 +878,15 @@ def _sync_account(client: T212Client, account_type: str, default_book: str,
         repo.rollback()
         raise
     client.forget_fetched()
+    # After the commit, as it may ask Yahoo, and the answer is cached at once.
+    try:
+        result["splits"], result["mismatches"] = _reconcile(result.pop("_broker_shares"))
+    except Exception:  # noqa: BLE001 - the trades are stored: say so rather than fail
+        logger.exception("comparing share counts failed")
+        result["splits"], result["mismatches"] = [], []
+        result["needs_review"].append("everything was imported, but the share counts couldn't be compared")
+    unsettled = {m["ticker"] for m in result["mismatches"]}
+    result["needs_review"] += [line for t, line in result.pop("_split_lines") if t in unsettled]
     return {
         "positions_seen": len(positions), **result,
         "account": {
@@ -890,6 +904,7 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
     counts = dict.fromkeys(_COUNTS, 0)
     needs_review: list[str] = []
     conflicts: list[dict] = []
+    split_lines: list[tuple[str, str]] = []  # settled later, by the share counts
 
     def holding(ticker: str, name: str | None = None, currency: str | None = None) -> int:
         hid, created = _ensure_holding(
@@ -924,7 +939,10 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
         try:
             parsed = _parse_order_item(raw)
         except NeedsReview as exc:
-            needs_review.append(str(exc))
+            if exc.split_of:
+                split_lines.append((exc.split_of, str(exc)))
+            else:
+                needs_review.append(str(exc))
             parsed = None
         if parsed is None:
             counts["orders_skipped"] += 1
@@ -999,9 +1017,14 @@ def _store(positions: list[dict], orders: list[dict], dividends: list[dict],
             counts["interest_added"] += added is not None
 
     held_back = {c["holding_id"] for c in conflicts}
+    if broker_shares:  # what was bought there and isn't held any more has been sold
+        for h in repo.list_holdings():
+            if (h["account_type"] == account_type and h["id"] not in broker_shares
+                    and not _typed_trades(h["id"]) and repo.list_purchases(holding_id=h["id"])):
+                broker_shares[h["id"]] = 0.0
     return {**counts, "needs_review": needs_review, "conflicts": conflicts,
-            "mismatches": _reconcile({h: n for h, n in broker_shares.items()
-                                      if h not in held_back})}
+            "_split_lines": split_lines,
+            "_broker_shares": {h: n for h, n in broker_shares.items() if h not in held_back}}
 
 
 # --------------------------------------------------------------------------- #
@@ -1085,15 +1108,23 @@ def choose_trades(holding_id: int, use: str) -> None:
     repo.commit()
 
 
-def _reconcile(broker_shares: dict[int, float]) -> list[dict]:
-    """Holdings whose share count here differs from the broker's. Something is
-    missing or extra: a split, a transfer in, or shares held elsewhere too."""
-    out = []
+def _reconcile(broker_shares: dict[int, float]) -> tuple[list[dict], list[dict]]:
+    """Compare share counts with the broker's. A difference that a published share split
+    explains exactly is settled by recording it. Returns those splits, and the holdings
+    that still differ: a spin-off, a transfer in, or shares held elsewhere too."""
+    recorded, differ = [], []
     for hid, broker in broker_shares.items():
-        held = (sum(p["shares"] for p in repo.list_purchases(holding_id=hid))
-                - sum(s["shares"] for s in repo.list_sales(holding_id=hid)))
-        if abs(held - broker) > 1e-4:
-            out.append({"ticker": (repo.get_holding(hid) or {}).get("ticker"),
-                        "vigil_shares": round(max(held, 0.0), 6),
-                        "broker_shares": round(broker, 6)})
-    return sorted(out, key=lambda m: m["ticker"] or "")
+        held = splits.net_shares(*splits.trades(hid))
+        if abs(held - broker) <= 1e-4:
+            continue
+        holding = repo.get_holding(hid) or {}
+        found = [] if _typed_trades(hid) else splits.explaining(hid, broker)
+        for s in found:
+            recorded.append({"ticker": holding.get("ticker"), "account_type": holding.get("account_type"),
+                             **splits.record(holding, s["split_date"], s["new_shares"],
+                                             s["old_shares"], source="t212")})
+        if not found and max(held, broker) > 1e-4:
+            differ.append({"ticker": holding.get("ticker"),
+                           "vigil_shares": round(max(held, 0.0), 6),
+                           "broker_shares": round(broker, 6)})
+    return recorded, sorted(differ, key=lambda m: m["ticker"] or "")

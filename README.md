@@ -31,8 +31,8 @@ pay, and what you've actually made. It's made for one UK investor with a home se
   data is meant for personal use. It can be late or wrong, and can stop working without
   notice.
 - **The Trading 212 sync is new.** It has been checked against real Invest and Stocks ISA
-  accounts, but only one person's. It can't import share splits, spin-offs or mergers:
-  after a sync, Vigil lists any share count that differs from Trading 212's.
+  accounts, but only one person's. It works out share splits, but can't import spin-offs or
+  mergers: after a sync, Vigil lists any share count that differs from Trading 212's.
 - **The AI review is experimental.** Proton Lumo has been used for real, but Claude, Gemini
   and Ollama have only been tested against stand-ins built from their documentation. Any of
   them can get a figure wrong, so check before you act on an answer.
@@ -43,6 +43,7 @@ pay, and what you've actually made. It's made for one UK investor with a home se
 **Holdings and trades**
 - Two books, **Swing** and **Dividends**, each with its own tab, totals and allocation.
 - Several purchases per holding, with average cost, fees and exchange rates. Edit any of them later.
+- Share splits, such as 3 for 1. Vigil spots them, and asks before changing what you typed in.
 - Price gain and total return (price plus dividends) in £ and %, and the yearly rate (XIRR).
 - Targets and stop-losses, with alerts to Mattermost or Discord. Prices are checked in the
   background, so the page needn't be open.
@@ -73,15 +74,20 @@ pay, and what you've actually made. It's made for one UK investor with a home se
 ## Quick start (Docker — recommended)
 
 ```bash
-git clone https://github.com/ajacks-595/vigil-capital.git
-cd vigil-capital
-cp .env.example .env          # optional: tweak PORT, benchmarks, etc.
-docker compose up -d --build
+mkdir vigil-capital && cd vigil-capital
+curl -O https://raw.githubusercontent.com/ajacks-595/vigil-capital/main/docker-compose.yml
+docker compose up -d
 ```
+
+It downloads a ready-made image for Intel, AMD or ARM (a 64-bit Raspberry Pi).
 
 Then open `http://<server-ip>:8765` and create your password straight away. Until you do,
 nothing else on the page works, and whoever opens it first chooses it.
 
+- To update: `docker compose pull && docker compose up -d`. Download a backup first.
+- For other settings, save [`.env.example`](.env.example) beside it as `.env` and edit that.
+- To build it yourself, clone the repository, uncomment `build: .` in `docker-compose.yml` and
+  run `docker compose up -d --build`.
 - Data persists in the `vigil-data` named volume (`docker volume ls`).
 - Change the exposed port by setting `PORT` in `.env` (container always listens
   on 8765 internally; the left side of the compose port mapping is the host).

@@ -57,7 +57,7 @@ def delete_meta(key: str) -> None:
 # Order matters for restore: children reference holdings. `cache` is excluded
 # (transient/regenerable), and so are AI conversations.
 _BACKUP_TABLES = ("holdings", "purchases", "sales", "dividends", "settings",
-                  "snapshots", "cash_accounts", "cash_interest")
+                  "snapshots", "cash_accounts", "cash_interest", "splits")
 
 
 def _table_schema(db, table: str) -> dict[str, str]:
@@ -596,6 +596,39 @@ def adopt_trade(side: str, trade_id: int, broker: dict) -> None:
         "note = ?, external_id = ? WHERE id = ?",
         (broker["shares"], broker["price_per_share"], broker["price_currency"],
          broker["fees"], broker["trade_date"], note, broker["external_id"], trade_id))
+
+
+# --------------------------------------------------------------------------- #
+# Share splits (services/splits.py)
+# --------------------------------------------------------------------------- #
+
+def list_splits(holding_id: int | None = None, applied: bool | None = True) -> list[dict]:
+    """Oldest first. `applied=None` includes the ones the user said to leave out."""
+    return _all(get_db().execute(
+        "SELECT * FROM splits WHERE (? IS NULL OR holding_id = ?) AND (? IS NULL OR applied = ?) "
+        "ORDER BY split_date, id", (holding_id, holding_id, applied, applied)).fetchall())
+
+
+def get_split(split_id: int) -> dict | None:
+    row = get_db().execute("SELECT * FROM splits WHERE id = ?", (split_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def create_split(*, holding_id: int, split_date: str, new_shares: float, old_shares: float,
+                 applied: bool = True, source: str = "manual") -> int:
+    db = get_db()
+    cur = db.execute(
+        "INSERT INTO splits(holding_id, split_date, new_shares, old_shares, applied, source, "
+        "created_at) VALUES (?,?,?,?,?,?,?)",
+        (holding_id, split_date, new_shares, old_shares, int(applied), source, utcnow_iso()))
+    db.commit()
+    return int(cur.lastrowid or 0)
+
+
+def delete_split(split_id: int) -> None:
+    db = get_db()
+    db.execute("DELETE FROM splits WHERE id = ?", (split_id,))
+    db.commit()
 
 
 # --------------------------------------------------------------------------- #

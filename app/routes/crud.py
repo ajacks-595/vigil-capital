@@ -8,8 +8,8 @@ from flask import Blueprint, request
 
 from .. import cache
 from .. import repository as repo
-from ..core.portfolio import first_oversell
-from ..services import dashboard
+from ..core.portfolio import first_oversell, parse_date
+from ..services import dashboard, splits
 from ..services import fx as fx_service
 from ..services import prices as price_service
 from ..services.accounts import LABELS
@@ -402,11 +402,15 @@ def _check_no_oversell(
     """Reject a sale ledger that disposes of more shares than were held at any
     point (the engine would otherwise silently clamp it)."""
     tranches = purchases if purchases is not None else repo.list_purchases(holding_id=holding_id)
-    bad = first_oversell(tranches, sales)
+    rows = repo.list_splits(holding_id)
+    bad = first_oversell(*splits.restate(tranches, sales, rows))
     if bad:
         if message:
             raise InvalidInput(message)
         when, available = bad
+        for s in rows:  # say it in the shares of that day
+            if when and when < (parse_date(s["split_date"]) or when):
+                available *= s["old_shares"] / s["new_shares"]
         raise InvalidInput(
             f"not enough shares: only {available:g} held"
             + (f" on {when.isoformat()}" if when else ""))
@@ -444,6 +448,47 @@ def remove_sale(sale_id: int):
     if not repo.delete_sale(sale_id):
         return api_error("sale not found", 404)
     return api_ok({"deleted": sale_id})
+
+
+# --------------------------------------------------------------------------- #
+# Share splits
+# --------------------------------------------------------------------------- #
+
+@bp.errorhandler(splits.SplitError)
+def _split_refused(exc: splits.SplitError):
+    return api_error(str(exc), 400)
+
+
+@bp.get("/splits/suggested")
+def suggested_splits():
+    return api_ok(splits.suggestions())
+
+
+@bp.post("/holdings/<int:holding_id>/splits")
+def add_split(holding_id: int):
+    """`{split_date, new_shares, old_shares, ignore?, adjust_levels?}`: 3 and 1 for
+    "3 for 1"."""
+    holding = repo.get_holding(holding_id)
+    if not holding:
+        return api_error("holding not found", 404)
+    p = _payload()
+    new, old = (_number(p, k, required=True, positive=True) or 0.0 for k in ("new_shares", "old_shares"))
+    if not 1 / 1000 <= new / old <= 1000:
+        raise InvalidInput("a split can be at most 1,000 for 1")
+    flags = {k: p.get(k, False) for k in ("ignore", "adjust_levels")}
+    if not all(isinstance(v, bool) for v in flags.values()):
+        raise InvalidInput("ignore and adjust_levels must be true or false")
+    day = _date(p, "split_date", required=True, max_future_days=TRADE_MAX_FUTURE_DAYS) or ""
+    return api_ok(splits.record(holding, day, new, old, **flags), 201)
+
+
+@bp.delete("/splits/<int:split_id>")
+def remove_split(split_id: int):
+    split = repo.get_split(split_id)
+    if not split:
+        return api_error("split not found", 404)
+    splits.remove(split)
+    return api_ok({"deleted": split_id})
 
 
 # --------------------------------------------------------------------------- #

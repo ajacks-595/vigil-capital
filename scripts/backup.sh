@@ -37,7 +37,7 @@ python3 - "$tmp" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 tables = data.get("tables") or {}
-required = {"holdings", "purchases", "sales", "dividends", "settings", "snapshots", "cash_accounts", "cash_interest"}
+required = {"holdings", "purchases", "sales", "dividends", "settings", "snapshots", "cash_accounts", "cash_interest", "splits"}
 missing = required - set(tables)
 if missing:
     sys.exit(f"backup is missing tables: {sorted(missing)}")

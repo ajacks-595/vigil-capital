@@ -23,9 +23,10 @@ from ..repository import (
     list_purchases,
     list_sales,
     list_snapshots,
+    list_splits,
     update_settings,
 )
-from ..services import dashboard, scheduler
+from ..services import dashboard, scheduler, splits
 from ..services import news as news_service
 from ..services import notify as notify_service
 from ..services import prices as price_service
@@ -232,6 +233,8 @@ def holding_detail(holding_id: int):
         "holding": h,
         "purchases": list_purchases(holding_id=holding_id),
         "sales": list_sales(holding_id=holding_id),
+        "splits": list_splits(holding_id, applied=None),
+        "shares_held": max(0.0, round(splits.net_shares(*splits.trades(holding_id)), 8)),
         "dividends": list_dividends(holding_id=holding_id),
     })
 

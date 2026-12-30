@@ -1,0 +1,211 @@
+"""Share splits: 3 for 1, or 8 for 9.
+
+A trade is stored as it was on its day, which is how a broker's history has it. A split
+is one row, and every calculation sees the trades before it restated in today's shares
+(`core.restate_for_splits`), so taking the row out puts everything back.
+
+Yahoo publishes past splits, but also lists the price adjustment after a spin-off as if
+it were one (AT&T's 1.324 in 2022). So none is applied on its word alone: either the
+broker's own share count has to agree, or the user does."""
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
+
+from .. import cache
+from .. import repository as repo
+from ..core.portfolio import (
+    first_oversell,
+    parse_date,
+    position_is_closed,
+    restate_for_splits,
+    shares_held_before,
+)
+from . import market
+from .parallel import map_in_app_context
+
+logger = logging.getLogger(__name__)
+
+_CACHE_SECONDS = 60 * 60 * 24
+_SAME_SPLIT_DAYS = 3  # sources can differ on the day by a weekend
+
+
+class SplitError(ValueError):
+    """Something to tell the user."""
+
+
+def _today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+# --------------------------------------------------------------------------- #
+# Trades in today's shares
+# --------------------------------------------------------------------------- #
+
+def restate(purchases: list[dict], sales: list[dict],
+            splits: list[dict]) -> tuple[list[dict], list[dict]]:
+    today = _today()
+    return (restate_for_splits(purchases, splits, "purchase_date", today),
+            restate_for_splits(sales, splits, "sale_date", today))
+
+
+def trades(holding_id: int) -> tuple[list[dict], list[dict]]:
+    """One holding's purchases and sales, in today's shares."""
+    return restate(repo.list_purchases(holding_id=holding_id),
+                   repo.list_sales(holding_id=holding_id), repo.list_splits(holding_id))
+
+
+def net_shares(purchases: list[dict], sales: list[dict]) -> float:
+    return sum(p["shares"] for p in purchases) - sum(s["shares"] for s in sales)
+
+
+# --------------------------------------------------------------------------- #
+# What Yahoo knows
+# --------------------------------------------------------------------------- #
+
+def as_shares(ratio: float) -> tuple[int, int] | None:
+    """(new, old) for a ratio a company would choose, such as 3 for 1 or 8 for 9. None
+    for one like 1.324, which is a price adjustment and no split."""
+    f = Fraction(ratio).limit_denominator(1000)
+    new, old = f.numerator, f.denominator
+    if new == old or abs(new / old - ratio) > ratio * 1e-4:
+        return None
+    small = max(new, old) <= 100 or (min(new, old) == 1 and max(new, old) <= 1000)
+    return (new, old) if small else None
+
+
+def _cache_key(ticker: str) -> str:
+    return f"splits:{ticker}"
+
+
+def published(ticker: str) -> list[dict]:
+    """Past splits as [{split_date, new_shares, old_shares}], or [] if Yahoo is away."""
+    try:
+        rows = cache.cached_call(_cache_key(ticker), _CACHE_SECONDS,
+                                 lambda: market.fetch_splits(ticker))["value"]
+    except Exception:  # noqa: BLE001 - only a suggestion depends on it
+        logger.info("no split history for %s", ticker)
+        return []
+    out = []
+    for r in rows:
+        pair = as_shares(r["ratio"])
+        if pair:
+            out.append({"split_date": r["date"], "new_shares": pair[0], "old_shares": pair[1]})
+    return out
+
+
+def _unrecorded(holding: dict, purchases: list[dict]) -> list[dict]:
+    """Published splits since the first purchase that this holding has no row for."""
+    first = min((d for p in purchases if (d := parse_date(p["purchase_date"]))), default=None)
+    if first is None:
+        return []
+    known = [parse_date(s["split_date"]) for s in repo.list_splits(holding["id"], applied=None)]
+    return [s for s in published(holding["ticker"])
+            if (on := parse_date(s["split_date"])) and first < on <= _today()
+            and not any(k and abs((on - k).days) <= _SAME_SPLIT_DAYS for k in known)]
+
+
+def explaining(holding_id: int, broker_shares: float) -> list[dict]:
+    """The published splits that turn this holding's count into the broker's, if any do:
+    all the unrecorded ones together, else one alone."""
+    holding = repo.get_holding(holding_id)
+    if holding is None:
+        return []
+    purchases = repo.list_purchases(holding_id=holding_id)
+    sales = repo.list_sales(holding_id=holding_id)
+    have, missing = repo.list_splits(holding_id), _unrecorded(holding, purchases)
+    for trial in ([missing] if len(missing) > 1 else []) + [[s] for s in missing]:
+        held = net_shares(*restate(purchases, sales, have + trial))
+        if abs(held - broker_shares) <= max(1e-4, abs(broker_shares) * 1e-4):
+            return trial
+    return []
+
+
+def suggestions() -> list[dict]:
+    """Splits to ask about: published, since the user's first purchase, and not settled.
+    Only for holdings typed in by hand. One that a broker syncs is settled by its count."""
+    purchases_by, sales_by = {}, {}
+    for p in repo.list_purchases():
+        purchases_by.setdefault(p["holding_id"], []).append(p)
+    for s in repo.list_sales():
+        sales_by.setdefault(s["holding_id"], []).append(s)
+    mine = [h for h in repo.list_holdings()
+            if (bought := purchases_by.get(h["id"]))
+            and not any(t["external_id"] for t in (*bought, *sales_by.get(h["id"], [])))]
+    map_in_app_context(published, sorted({h["ticker"] for h in mine}),
+                       needs_io=lambda t: not cache.is_fresh(_cache_key(t)))
+    out = []
+    for h in mine:
+        purchases, sales = purchases_by[h["id"]], sales_by.get(h["id"], [])
+        have = repo.list_splits(h["id"])
+        for s in _unrecorded(h, purchases):
+            before, after = restate(purchases, sales, have), restate(purchases, sales, [*have, s])
+            if position_is_closed(*before) and not first_oversell(*before):
+                continue  # sold, and nothing is out of place
+            out.append({"holding_id": h["id"], "ticker": h["ticker"],
+                        "account_type": h["account_type"], **s,
+                        "shares_now": round(net_shares(*before), 6),
+                        "shares_then": round(net_shares(*after), 6)})
+    return sorted(out, key=lambda r: (r["split_date"], r["ticker"]), reverse=True)
+
+
+# --------------------------------------------------------------------------- #
+# Recording
+# --------------------------------------------------------------------------- #
+
+def record(holding: dict, split_date: str, new_shares: float, old_shares: float, *,
+           source: str = "manual", ignore: bool = False, adjust_levels: bool = False) -> dict:
+    """Add a split. `ignore` only notes that the user's figures already allow for it.
+    `adjust_levels` restates the target and stop-loss as well."""
+    hid, on = holding["id"], parse_date(split_date)
+    if on is None or on > _today() + timedelta(days=1):
+        raise SplitError("enter the day of the split, once it has happened")
+    if new_shares == old_shares:
+        raise SplitError("the two numbers of shares are the same, so nothing changes")
+    if any(s["split_date"] == split_date for s in repo.list_splits(hid, applied=None)):
+        raise SplitError("a split on that day is already recorded")
+    purchases, sales = repo.list_purchases(holding_id=hid), repo.list_sales(holding_id=hid)
+    if not any((d := parse_date(p["purchase_date"])) is None or d < on for p in purchases):
+        raise SplitError("you held none of these shares before that day")
+    if not ignore:
+        have = repo.list_splits(hid)
+        row = {"split_date": split_date, "new_shares": new_shares, "old_shares": old_shares}
+        if (first_oversell(*restate(purchases, sales, [*have, row]))
+                and not first_oversell(*restate(purchases, sales, have))):
+            raise SplitError("you would then have sold more shares than you held: check the day "
+                             "and the numbers")
+        _keep_shares_paid_on(hid, on, *restate(purchases, sales, have))
+        if adjust_levels:
+            levels = {k: round(holding[k] * old_shares / new_shares, 4)
+                      for k in ("target_price", "stop_loss") if holding.get(k)}
+            if levels:
+                repo.update_holding(hid, levels)
+        cache.clear_prefix(f"divsync:{holding['ticker']}:")  # past amounts are restated too
+    sid = repo.create_split(holding_id=hid, split_date=split_date, new_shares=new_shares,
+                            old_shares=old_shares, applied=not ignore, source=source)
+    return repo.get_split(sid) or {}
+
+
+def _keep_shares_paid_on(holding_id: int, split_day: date, purchases: list[dict],
+                         sales: list[dict]) -> None:
+    """A dividend typed as an amount per share, without the shares, is worked out from the
+    shares held that day. Write them down before the split changes that number."""
+    for d in repo.list_dividends(holding_id=holding_id, status="received"):
+        on = parse_date(d["ex_date"]) or parse_date(d["pay_date"])
+        if (on and on < split_day and d["amount_per_share"] is not None
+                and d["amount_received_gbp"] is None and d["shares_at_record"] is None):
+            held = shares_held_before(purchases, sales, on, _today())
+            if held > 0:
+                repo.update_dividend(d["id"], {"shares_at_record": held})
+
+
+def remove(split: dict) -> None:
+    hid = split["holding_id"]
+    purchases, sales = repo.list_purchases(holding_id=hid), repo.list_sales(holding_id=hid)
+    have = repo.list_splits(hid)
+    without = [s for s in have if s["id"] != split["id"]]
+    if (first_oversell(*restate(purchases, sales, without))
+            and not first_oversell(*restate(purchases, sales, have))):
+        raise SplitError("sales after the split depend on it")
+    repo.delete_split(split["id"])

@@ -25,7 +25,7 @@ from . import appearance
 logger = logging.getLogger(__name__)
 
 # Schema version lets us run additive migrations idempotently.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def utcnow_iso() -> str:
@@ -130,6 +130,22 @@ CREATE TABLE IF NOT EXISTS sales (
     note            TEXT,
     external_id     TEXT,
     created_at      TEXT    NOT NULL
+);
+
+-- One share becoming several, or several one (services/splits.py). Trades stay as they
+-- were on their day; those before a split are restated when read.
+CREATE TABLE IF NOT EXISTS splits (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    holding_id  INTEGER NOT NULL REFERENCES holdings(id) ON DELETE CASCADE,
+    split_date  TEXT    NOT NULL,          -- the first day traded as new shares
+    new_shares  REAL    NOT NULL CHECK (new_shares > 0),
+    old_shares  REAL    NOT NULL CHECK (old_shares > 0),
+    -- 0 = the user said their figures already allow for it, so stop asking.
+    applied     INTEGER NOT NULL DEFAULT 1,
+    source      TEXT    NOT NULL DEFAULT 'manual'
+                        CHECK (source IN ('manual','yahoo','t212')),
+    created_at  TEXT    NOT NULL,
+    UNIQUE (holding_id, split_date)
 );
 
 CREATE TABLE IF NOT EXISTS dividends (

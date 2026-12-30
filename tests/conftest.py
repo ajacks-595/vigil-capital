@@ -105,7 +105,7 @@ class FakeYahoo:
     `calls` counts upstream requests."""
 
     def __init__(self):
-        self.quotes, self.meta, self.history = {}, {}, {}
+        self.quotes, self.meta, self.history, self.splits = {}, {}, {}, {}
         self.fx, self.rates, self.fx_on_date = 0.8, {}, {}
         self.down: set = set()  # tickers, or "*" for everything
         self.calls: dict = {}
@@ -155,6 +155,10 @@ class FakeYahoo:
     def fetch_price_history(self, symbol, period="1mo"):
         self._hit("prices")
         return [{"date": "2026-06-01", "close": 10.0}, {"date": "2026-06-02", "close": 11.0}]
+
+    def fetch_splits(self, symbol):
+        self._hit("splits", symbol)
+        return self.splits.get(symbol, [])
 
     def fetch_news(self, symbol, limit=8):
         self._hit("news")

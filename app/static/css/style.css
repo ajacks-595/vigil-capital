@@ -328,6 +328,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .cal-amt { margin-left: auto; font-weight: 550; font-variant-numeric: tabular-nums; }
 .cal-tag { display: inline-block; padding: 1px 7px; border-radius: 5px; background: var(--raised); color: var(--ink-2); font-size: 12px; font-weight: 500; }
 .cal-actions { display: flex; flex: none; gap: 6px; }
+.cal-end { margin-left: auto; }
 .panel-todo { box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--warn) 55%, var(--surface)); }
 .calendar-wide { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 540px), 1fr)); }
 #calendar-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
@@ -431,6 +432,9 @@ form > .hint:first-child { margin-bottom: 14px; }
 .subtable th, .subtable td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--line); text-align: left; }
 .subtable th { color: var(--ink-2); font-weight: 500; }
 .subform { margin-top: 12px; }
+.check { display: flex; align-items: center; gap: 8px; align-self: end; min-height: 38px; font-size: 13.5px; }
+.check input { width: auto; min-height: 0; margin: 0; }
+#splits-panel { margin-bottom: var(--gap); }
 .subtable tr:has(+ .edit-row) td { border-bottom: 0; }
 .subtable .edit-row td { padding: 4px 0 16px; }
 .row-actions { display: flex; justify-content: flex-end; gap: 4px; }

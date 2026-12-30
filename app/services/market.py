@@ -301,6 +301,17 @@ def fetch_dividend_history(symbol: str, limit: int = 40) -> list[dict]:
     return out[-limit:]
 
 
+def fetch_splits(symbol: str) -> list[dict]:
+    """Past splits as [{date, ratio}], oldest first: 3.0 for 3 for 1, 0.125 for 1 for 8.
+    Includes price adjustments that aren't splits (see services/splits.py)."""
+    try:
+        items = list(make_ticker(symbol).splits.items())
+    except Exception as exc:  # noqa: BLE001
+        raise MarketDataError(f"split history failed for {symbol}: {exc}") from exc
+    rows = [{"date": _ts_to_date(ts), "ratio": _finite_positive(ratio)} for ts, ratio in items]
+    return sorted((r for r in rows if r["date"] and r["ratio"]), key=lambda r: r["date"])
+
+
 def _rate_in_pence(rate: float, history: list[dict]) -> float:
     """Yahoo's yearly rate for a share quoted in pence, in pence.
 

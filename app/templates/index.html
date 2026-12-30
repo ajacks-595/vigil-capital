@@ -52,6 +52,16 @@
 <main class="container" id="main">
   <div id="alert-banner" class="banner" hidden></div>
 
+  <!-- Splits Yahoo lists for holdings typed in by hand: on every tab until settled -->
+  <section class="panel panel-todo" id="splits-panel" hidden>
+    <div class="panel-head">
+      <h2>Share splits to check</h2>
+      <span class="muted" id="splits-summary"></span>
+    </div>
+    <p class="panel-note muted">These shares split after you bought them. Record the split if you typed in the number you bought at the time.</p>
+    <ul class="calendar calendar-wide" id="splits-list"></ul>
+  </section>
+
   <!-- =================================================================== -->
   <!-- Tab 1: Short-Term / Swing (default landing view)                    -->
   <!-- =================================================================== -->

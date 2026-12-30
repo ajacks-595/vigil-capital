@@ -506,6 +506,28 @@ def position_open_date(purchases: list[dict], sales: list[dict]) -> date | None:
     return opened if held > _DUST else None
 
 
+def restate_for_splits(trades: list[dict], splits: list[dict], date_key: str,
+                       today: date) -> list[dict]:
+    """Trades in today's shares: those before a split get its ratio in shares and the
+    inverse in price, so what was paid stays the same. On the day itself a trade is
+    already in new shares. An undated purchase counts as the earliest, an undated sale
+    as the latest, as everywhere else."""
+    steps = [(d, float(s["new_shares"]) / float(s["old_shares"])) for s in splits
+             if (d := _parse_date(s.get("split_date"))) is not None and d <= today]
+    if not steps:
+        return trades
+    out = []
+    for t in trades:
+        on = _parse_date(t.get(date_key))
+        if on is None:
+            on = date.min if date_key == "purchase_date" else date.max
+        ratio = math.prod(r for d, r in steps if on < d)
+        out.append(t if ratio == 1 else {
+            **t, "shares": float(t.get("shares") or 0) * ratio,
+            "price_per_share": float(t.get("price_per_share") or 0) / ratio})
+    return out
+
+
 def position_is_closed(purchases: list[dict], sales: list[dict]) -> bool:
     """True once everything bought has been sold. A holding with no purchases is
     a watch-list entry, not a closed position."""

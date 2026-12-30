@@ -214,6 +214,19 @@ sales and any sale that disposes of more shares than held at that date
 (`core.first_oversell`), including back-dated sales that would leave a later
 one short.
 
+### `splits` — one share becoming several, or several one
+`holding_id`, `split_date` (the first day traded as new shares), `new_shares`, `old_shares`
+(3 and 1 for "3 for 1"), `applied`, `source` (`manual`/`t212`), unique per holding and day.
+- Trades are stored as they were on their day and **never rewritten**.
+  `core.restate_for_splits` gives the trades before a split its ratio in shares and the
+  inverse in price, so cost is unchanged. Read trades for any sum through
+  `dashboard.load_trades` or `splits.trades`, never straight from the tables.
+- `applied = 0` records the answer "my figures already allow for it".
+- **Yahoo's list is not proof.** It includes price adjustments for spin-offs (AT&T, 1.324 in
+  2022). For a synced holding a split is recorded only if it makes the count equal the
+  broker's; for a typed one the user is asked, and ratios no company would choose are left
+  out (`splits.as_shares`).
+
 ### `dividends` — announced/projected schedule **and** received records
 | column           | type    | notes                                                       |
 |------------------|---------|-------------------------------------------------------------|
@@ -473,6 +486,8 @@ alert band 0–100.
   practice }]` (§8d); `id` is `t212-gia`, `t212-isa`, `claude`, `gemini`, `lumo` or `ollama`.
 - `GET /api/checks` — `{ enabled, interval_minutes, last: { ran_at, ok, holdings,
   snapshots, unpriced } | null }`, the background-check status.
+- `GET /api/splits/suggested` — splits to ask about, for typed holdings only: `[{ holding_id,
+  ticker, account_type, split_date, new_shares, old_shares, shares_now, shares_then }]`.
 - `GET /api/dividends/history?holding_id=<id>` — list of received/announced rows.
 - `GET /api/news?book=all|swing|dividend` — `[{ ticker, title, link, publisher, published }]`,
   newest-first, only for held tickers.
@@ -481,7 +496,7 @@ alert band 0–100.
   native-currency closes for the holdings-table mini charts.
 - `GET /api/benchmark?days=365` — `{ ticker, points: [{date, close}] }` for the
   configurable benchmark index (rebased and overlaid on the value chart).
-- `GET /api/backup` — downloadable JSON of all user data (holdings, purchases,
+- `GET /api/backup` — downloadable JSON of all user data (holdings, purchases, splits,
   sales, dividends, settings, snapshots).
 - `POST /api/restore` — **replace all** user data from a backup JSON (atomic;
   table/column names whitelisted against the schema; values type-checked per
@@ -512,6 +527,9 @@ alert band 0–100.
   price_currency?, fx_rate?, fees?, note? }` — record a disposal. `sale_date` is
   required; overselling is rejected (400).
 - `PUT /api/sales/<id>` / `DELETE /api/sales/<id>`.
+- `POST /api/holdings/<id>/splits` `{ split_date, new_shares, old_shares, ignore?,
+  adjust_levels? }` — `ignore` stores it as not applied; `adjust_levels` restates the target
+  and stop. `DELETE /api/splits/<id>`; 400 if later sales depend on it.
 - `POST /api/holdings/<id>/dividends` — manual dividend (received/correction)
   `{ ex_date?, pay_date?, amount_per_share?, currency?, amount_received_gbp?,
      shares_at_record?, frequency?, status?, note? }`. `currency` is the native
@@ -553,7 +571,8 @@ alert band 0–100.
     monthly payer, which goes ex again sooner). ("Received"
     often stores only the ex-date.) The broker's date and figure replace yours (kept in
     `note`). Each sync also joins pairs that an earlier version stored twice.
-  - `needs_review` lists records not imported (splits and other corporate actions,
+  - `splits` lists the ones recorded because they explain the broker's count exactly.
+  - `needs_review` lists records not imported (spin-offs and other corporate actions,
     unexpected currencies, tickers it can't name); `mismatches` lists share counts that differ from the
     broker's. The UI shows both after a sync.
 - `PUT /api/settings` — update benchmark rates, thresholds, cache minutes.
@@ -661,8 +680,9 @@ Keys: §8d. What the API can do (docs checked 2026-12-29, v0 beta):
 - A trade can be settled in USD, and is then stored in USD with that day's rate.
 - The summary's `cash` leaves out money set aside for the Trading 212 card, so the balance
   is `totalValue` less the investments when that is more.
-- Splits, spin-offs and mergers are not trades: they are listed for the user (or missing
-  from the history altogether), and the share count then differs until typed in.
+- Splits, spin-offs and mergers are not trades, and can be missing from the history
+  altogether. A split is found from the share count (§4 `splits`). The rest are listed for
+  the user, and the count differs until typed in.
 
 **Typed trades are never doubled.** If every typed trade in a holding matches a broker
 trade (same side, 3 days, 0.5% of the shares), they become the broker's records.
@@ -769,6 +789,7 @@ vigil-capital/
 ├── .dockerignore
 ├── .gitignore
 ├── .github/workflows/ci.yml  # ruff + pyright + pytest on PRs and pushes to main
+├── .github/workflows/release.yml # a v1.2.3 tag tests, builds and publishes the image
 ├── .github/dependabot.yml    # weekly dependency/base-image/actions update PRs
 ├── scripts/backup.sh         # sign in, pull, validate, rotate JSON backups (cron)
 ├── config.py                 # env-driven configuration object
@@ -789,6 +810,7 @@ vigil-capital/
 │   │   ├── ai.py             # AI review: snapshot, conversations, streaming answers
 │   │   ├── ai_providers/     # base.py, http.py, and claude, gemini, lumo, ollama
 │   │   ├── connections.py    # keys for Trading 212 and the AI services (§8d)
+│   │   ├── splits.py         # share splits: restating trades, finding and recording them
 │   │   ├── scheduler.py      # background checks: one worker leads, via a file lock
 │   │   ├── fx.py             # GBP/USD and other rates (cached); back-fills trade rates
 │   │   ├── prices.py         # current price + name + annual-dividend rate (cached)
@@ -840,6 +862,7 @@ vigil-capital/
 │   ├── test_accounts_and_tax.py # US tax, accounts, interest, two-account sync
 │   ├── test_ai.py            # what the AI is sent, that it can't write, failures (Claude)
 │   ├── test_ai_providers.py  # the same for Gemini, Lumo and Ollama, against stand-ins
+│   ├── test_splits.py        # share splits: sums, matching the broker, asking
 │   ├── test_code_review.py   # regressions from the outside review of 2026-12-30
 │   ├── test_sign_in.py       # that no route works without signing in
 │   ├── test_connections.py   # keys: tried first, never sent back, swapped accounts
@@ -904,6 +927,9 @@ The Trading 212 and AI keys here are the alternative to the Connections panel (�
   launching gunicorn binding `0.0.0.0:$PORT`. `init_db()` (in the app factory)
   ensures the schema exists per worker. Test/dev deps live in
   `requirements-dev.txt` and are **not** baked into the image.
+- **Releases:** a `v1.2.3` tag on the public repository publishes
+  `ghcr.io/ajacks-595/vigil-capital` for amd64 and arm64 (`release.yml`), which is what
+  `docker-compose.yml` runs. A change to the database or settings needs a new minor version.
 - `docker-compose.yml`: one service, named volume `vigil-data` → `/data`,
   `ports: "8765:8765"`, `restart: unless-stopped`, env from `.env`/defaults,
   healthcheck hitting `/api/health` (always public), `no-new-privileges`, read-only
@@ -1067,3 +1093,6 @@ here are on the maintainer's machine, not in the repository.
 - **Edits recompute what creation computes.** Change the date and currency of a USD trade
   and assert the exchange rate follows.
 - *Status:* implemented in `tests/test_t212_review.py` and `tests/test_code_review.py`.
+- **A split from every side.** Buy, split, sell, and assert shares, cost, gain, dividends and
+  the oversell check agree; assert a published "split" that the broker's count doesn't
+  confirm changes nothing. *Status:* `tests/test_splits.py`.
