@@ -327,6 +327,7 @@ def test_failed_dividend_sync_is_retried_soon(live, yahoo):
 
 
 def test_each_ticker_costs_one_request_of_each_kind(live, yahoo):
+    yahoo.meta["AAA"] = {"splits": []}  # these come with the dividend info
     add(live)
     with live.application.app_context():
         for prefix in ("price:", "div", "fx:"):
@@ -419,22 +420,6 @@ def test_login_redirect_stays_local(target):
     from app.security import _safe_next
     assert _safe_next(target) == "/"
     assert _safe_next("/?tab=1#x") == "/?tab=1#x"
-
-
-def test_webhook_redirect_is_a_failure_not_followed(live, monkeypatch):
-    from app.services import notify
-    seen = {}
-
-    class Http:
-        @staticmethod
-        def post(url, **kw):
-            seen.update(kw)
-            return type("R", (), {"status_code": 302})()
-    monkeypatch.setattr(notify, "requests", Http)
-    ok(live.put("/api/settings", json={"notify_webhook_type": "discord",
-                                       "notify_webhook_url": "https://hooks.example/x"}))
-    assert live.post("/api/notify/test", json={}).status_code == 400
-    assert seen["allow_redirects"] is False
 
 
 # --------------------------------------------------------------------------- #

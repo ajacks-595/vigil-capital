@@ -58,15 +58,23 @@ def _path() -> str:
     return os.path.join(folder, FILE)
 
 
-def _read() -> dict[str, dict]:
+def _read(changing: bool = False) -> dict[str, dict]:
+    """The saved connections. A damaged file counts as none, and is put aside before a new
+    one takes its place (`changing`): the other keys may still be readable in it."""
+    path = _path()
     try:
-        with open(_path()) as f:
+        with open(path) as f:
             data = json.load(f)
         return {k: v for k, v in data.items() if k in SERVICES and isinstance(v, dict)}
     except FileNotFoundError:
         return {}
     except (OSError, ValueError, AttributeError):
-        logger.error("%s can't be read: add the keys again under Connections", FILE)
+        aside = f"{path}.damaged-{utcnow_iso().replace(':', '')}-{secrets.token_hex(2)}"
+        if changing:
+            os.replace(path, aside)
+            os.chmod(aside, 0o600)
+        logger.error("%s can't be read: add the keys again under Connections%s", FILE,
+                     f". The damaged one is kept as {os.path.basename(aside)}" if changing else "")
         return {}
 
 
@@ -78,7 +86,7 @@ def _changing() -> Iterator[dict[str, dict]]:
     folder = os.open(os.path.dirname(path), os.O_RDONLY)
     try:
         fcntl.flock(folder, fcntl.LOCK_EX)  # released when the folder is closed
-        data = _read()
+        data = _read(changing=True)
         yield data
         tmp = f"{path}.{secrets.token_hex(4)}.tmp"
         try:

@@ -10,6 +10,7 @@ broker's own share count has to agree, or the user does."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 
@@ -29,10 +30,12 @@ logger = logging.getLogger(__name__)
 
 _CACHE_SECONDS = 60 * 60 * 24
 _SAME_SPLIT_DAYS = 3  # sources can differ on the day by a weekend
-# How long a split nobody has recorded can explain a target hit or a stop breached, and how
-# old Yahoo's list may be when that is the question.
+# How long a split nobody has recorded can explain a strange price.
 _WAITING_DAYS = 14
-_WAITING_LIST_SECONDS = 60 * 60
+# After a price jumps, Yahoo's list is read again at once, and once more when this has
+# passed, as the price can show a split before the list does.
+_SECOND_LOOK_SECONDS = 60 * 60
+_JUMP_KEPT_SECONDS = 60 * 60 * 48
 
 
 class SplitError(ValueError):
@@ -83,6 +86,46 @@ def _cache_key(ticker: str) -> str:
     return f"splits:{ticker}"
 
 
+def keep(ticker: str, rows: list[dict]) -> None:
+    """Store Yahoo's list, as it came with the dividends. An empty one never replaces one
+    with splits in it: it can also mean that the download failed."""
+    if rows or not (cache.get_entry(_cache_key(ticker)) or {}).get("value"):
+        cache.set_value(_cache_key(ticker), rows, _CACHE_SECONDS)
+
+
+def note_jump(ticker: str) -> None:
+    cache.set_value(f"jump:{ticker}", {}, _JUMP_KEPT_SECONDS)
+    cache.expire(_cache_key(ticker))
+
+
+def _seconds_since_jump(ticker: str) -> float | None:
+    jump = cache.get_entry(f"jump:{ticker}")
+    return jump["age_seconds"] if jump and jump["fresh"] else None
+
+
+def too_soon_to_tell(holding: dict) -> bool:
+    """Did the price jump so lately that Yahoo may not list the reason yet? Not if a split of
+    the last days is recorded: that is the reason."""
+    since = _seconds_since_jump(holding["ticker"])
+    if since is None or since >= _SECOND_LOOK_SECONDS:
+        return False
+    return not any(s["split_date"] >= _lately() for s in repo.list_splits(holding["id"], applied=None))
+
+
+def _lately() -> str:
+    return (_today() - timedelta(days=_WAITING_DAYS)).isoformat()
+
+
+def look_up(tickers: Iterable[str]) -> None:
+    """Have Yahoo's list ready for these, with a second look an hour after a price jump."""
+    tickers = sorted(set(tickers))
+    for t in tickers:
+        since, listed = _seconds_since_jump(t), cache.get_entry(_cache_key(t))
+        if since and listed and listed["fresh"] and listed["age_seconds"] > since - _SECOND_LOOK_SECONDS >= 0:
+            cache.expire(_cache_key(t))
+    map_in_app_context(published, tickers, needs_io=lambda t: not cache.is_fresh(_cache_key(t)))
+
+
 def published(ticker: str) -> list[dict]:
     """Past splits as [{split_date, new_shares, old_shares}], or [] if Yahoo is away."""
     try:
@@ -110,23 +153,18 @@ def _unrecorded(holding: dict, purchases: list[dict]) -> list[dict]:
             and not any(k and abs((on - k).days) <= _SAME_SPLIT_DAYS for k in known)]
 
 
-def _levels_are_older(holding: dict, split_day: date) -> bool:
-    """Were the target and stop-loss set before that day? The holding's last edit says so:
-    one made since then was made at the new price."""
-    edited = parse_date((holding.get("updated_at") or "")[:10])
-    return edited is not None and edited < split_day
+def levels_are_older(holding: dict, split_day: str) -> bool:
+    """Were the target and stop-loss set before that day, so for old shares?"""
+    set_on, on = parse_date((holding.get("levels_set_at") or "")[:10]), parse_date(split_day)
+    return set_on is not None and on is not None and set_on < on
 
 
 def waiting(holding: dict, purchases: list[dict]) -> dict | None:
     """A split of the last days that isn't recorded here yet, so that the price is for new
-    shares while the target and stop-loss are for old ones."""
-    entry = cache.get_entry(_cache_key(holding["ticker"]))
-    if entry and entry["age_seconds"] > _WAITING_LIST_SECONDS:
-        cache.expire(_cache_key(holding["ticker"]))
-    since = _today() - timedelta(days=_WAITING_DAYS)
-    return next((s for s in _unrecorded(holding, purchases)
-                 if (on := parse_date(s["split_date"])) and on >= since
-                 and _levels_are_older(holding, on)), None)
+    shares and the number held is of old ones."""
+    if not any(s["split_date"] >= _lately() for s in published(holding["ticker"])):
+        return None
+    return next((s for s in _unrecorded(holding, purchases) if s["split_date"] >= _lately()), None)
 
 
 def explaining(holding_id: int, broker_shares: float) -> list[dict]:
@@ -135,6 +173,7 @@ def explaining(holding_id: int, broker_shares: float) -> list[dict]:
     holding = repo.get_holding(holding_id)
     if holding is None:
         return []
+    cache.expire(_cache_key(holding["ticker"]))  # it may be this morning's
     purchases = repo.list_purchases(holding_id=holding_id)
     sales = repo.list_sales(holding_id=holding_id)
     have, missing = repo.list_splits(holding_id), _unrecorded(holding, purchases)
@@ -202,7 +241,7 @@ def record(holding: dict, split_date: str, new_shares: float, old_shares: float,
             raise SplitError("you would then have sold more shares than you held: check the day "
                              "and the numbers")
         _keep_shares_paid_on(hid, on, *restate(purchases, sales, have))
-        if _levels_are_older(holding, on) if adjust_levels is None else adjust_levels:
+        if levels_are_older(holding, split_date) if adjust_levels is None else adjust_levels:
             levels = {k: round(holding[k] * old_shares / new_shares, 4)
                       for k in ("target_price", "stop_loss") if holding.get(k)}
             if levels:
@@ -214,6 +253,18 @@ def record(holding: dict, split_date: str, new_shares: float, old_shares: float,
             "stop_loss": levels.get("stop_loss"),
             "levels_kept": not ignore and not levels
                            and bool(holding.get("target_price") or holding.get("stop_loss"))}
+
+
+def shares_on(holding_id: int, day: str | None) -> float | None:
+    """How many shares earned a dividend of that day, counted as they were then, if a later
+    split has changed the count since. None if none has, or nothing was held."""
+    on, rows = parse_date(day), repo.list_splits(holding_id)
+    by_then = [s for s in rows if on and (d := parse_date(s["split_date"])) and d <= on]
+    if on is None or len(by_then) == len(rows):
+        return None
+    trades_then = restate(repo.list_purchases(holding_id=holding_id),
+                          repo.list_sales(holding_id=holding_id), by_then)
+    return shares_held_before(*trades_then, on, _today()) or None
 
 
 def _keep_shares_paid_on(holding_id: int, split_day: date, purchases: list[dict],

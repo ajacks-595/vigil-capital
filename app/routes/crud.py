@@ -539,6 +539,16 @@ def _dividend_fields(p: dict, *, partial: bool, holding_currency: str) -> dict:
     return fields
 
 
+def _shares_of_that_day(holding_id: int, d: dict) -> dict:
+    """For a dividend typed as an amount per share from before a split: that amount was for
+    the shares of the time, so keep how many those were."""
+    if (d["status"] != "received" or d["amount_per_share"] is None
+            or d["amount_received_gbp"] is not None or d["shares_at_record"] is not None):
+        return {}
+    held = splits.shares_on(holding_id, d["ex_date"] or d["pay_date"])
+    return {"shares_at_record": held} if held else {}
+
+
 @bp.post("/holdings/<int:holding_id>/dividends")
 def add_dividend(holding_id: int):
     h = repo.get_holding(holding_id)
@@ -550,6 +560,7 @@ def add_dividend(holding_id: int):
             and f["amount_received_gbp"] is None):
         return api_error(
             "received dividend needs amount_received_gbp or amount_per_share")
+    f.update(_shares_of_that_day(holding_id, f))
     did = repo.create_dividend(holding_id=holding_id, source="manual", **f)
     return api_ok(repo.get_dividend(did), 201)
 
@@ -566,6 +577,7 @@ def edit_dividend(dividend_id: int):
     if (now["status"] == "received" and now["amount_per_share"] is None
             and now["amount_received_gbp"] is None):
         return api_error("enter what you received, or the amount per share")
+    fields.update(_shares_of_that_day(existing["holding_id"], now))
     return api_ok(repo.update_dividend(dividend_id, fields))
 
 

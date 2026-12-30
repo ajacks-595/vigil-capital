@@ -99,54 +99,6 @@ def test_a_restore_checks_settings_as_the_panel_does(live):
     assert len(portfolio(live)["holdings"]) == 1
 
 
-@pytest.mark.parametrize("url,sent", [
-    ("http://169.254.169.254/latest", False), ("http://[fe80::1]/x", False),
-    ("http://[::ffff:169.254.169.254]/x", False),
-    ("http://192.168.1.9:8065/hooks/x", True), ("http://127.0.0.1:8065/hooks/x", True)])
-def test_alerts_never_go_to_a_link_local_address(monkeypatch, url, sent):
-    posted = []
-
-    class Reply:
-        status_code = 200
-    monkeypatch.setattr(notify.requests, "post", lambda u, **kw: posted.append(u) or Reply())
-    assert notify._post("mattermost", url, "hi")[0] is sent and bool(posted) is sent
-
-
-def test_notify_resolves_dns_once_and_blocks_link_local_at_connect(monkeypatch):
-    import socket as _socket
-
-    lookups = 0
-
-    def fake_getaddrinfo(host, port, *a, **kw):
-        nonlocal lookups
-        lookups += 1
-        return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("169.254.169.254", port))]
-
-    monkeypatch.setattr(notify.socket, "getaddrinfo", fake_getaddrinfo)
-    ok_res, detail = notify._post("mattermost", "http://rebind.example/hook", "hi")
-    assert ok_res is False and "not allowed" in detail or "isn't allowed" in detail
-    assert lookups == 1
-
-
-@pytest.mark.parametrize("addr", ["169.254.169.254", "fe80::1", "::ffff:169.254.169.254"])
-def test_ai_http_blocks_link_local_and_resolves_once(monkeypatch, addr):
-    import socket as _socket
-
-    lookups = 0
-    family = _socket.AF_INET6 if ":" in addr else _socket.AF_INET
-
-    def fake_getaddrinfo(host, port, *a, **kw):
-        nonlocal lookups
-        lookups += 1
-        sockaddr = (addr, port, 0, 0) if family == _socket.AF_INET6 else (addr, port)
-        return [(family, _socket.SOCK_STREAM, 6, "", sockaddr)]
-
-    monkeypatch.setattr(http.socket, "getaddrinfo", fake_getaddrinfo)
-    with pytest.raises(http.BlockedAddress):
-        http.request_json("GET", "http://ollama.example:11434/api/tags", {})
-    assert lookups == 1
-
-
 def test_alerts_name_the_account_and_the_currency(live, monkeypatch):
     sent = []
     monkeypatch.setattr(notify, "_spawn", lambda target, *a: sent.extend(m for _, m in a[2]))

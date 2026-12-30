@@ -25,7 +25,7 @@ from . import appearance
 logger = logging.getLogger(__name__)
 
 # Schema version lets us run additive migrations idempotently.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def utcnow_iso() -> str:
@@ -96,6 +96,8 @@ CREATE TABLE IF NOT EXISTS holdings (
     notes               TEXT,
     created_at          TEXT    NOT NULL,
     updated_at          TEXT    NOT NULL,
+    -- When the target or stop-loss last changed: a split since then moves them.
+    levels_set_at       TEXT,
     -- The same share can be held in an ISA and outside it.
     UNIQUE (ticker, account_type)
 );
@@ -327,6 +329,13 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str,
         logger.info("added column %s.%s", table, column)
 
 
+def backfill_levels_set_at(conn: sqlite3.Connection) -> None:
+    """For a target or stop-loss from before that day was kept, the holding's last edit is
+    the latest it can have been. Does not commit."""
+    conn.execute("UPDATE holdings SET levels_set_at = updated_at WHERE levels_set_at IS NULL "
+                 "AND (target_price IS NOT NULL OR stop_loss IS NOT NULL)")
+
+
 def backfill_dividend_snapshots(conn: sqlite3.Connection) -> int:
     """Copy `all`-book snapshots to the `dividend` book where that day has none.
 
@@ -417,7 +426,7 @@ def _migrate_purchases_allow_pence(conn: sqlite3.Connection) -> None:
 _HOLDING_COLUMNS = (
     "id", "ticker", "name", "sector", "country", "currency", "account_type",
     "withholding_pct", "book", "target_price", "stop_loss", "alert_threshold_pct",
-    "notes", "created_at", "updated_at")
+    "notes", "created_at", "updated_at", "levels_set_at")
 
 
 def _migrate_holdings_accounts(conn: sqlite3.Connection) -> None:
@@ -514,7 +523,9 @@ def _init_db(db_path: str | None) -> None:
         _add_column_if_missing(conn, "dividends", "tax_withheld_gbp", "REAL")
         _add_column_if_missing(conn, "holdings", "country", "TEXT")
         _add_column_if_missing(conn, "holdings", "withholding_pct", "REAL")
+        _add_column_if_missing(conn, "holdings", "levels_set_at", "TEXT")
         _migrate_holdings_accounts(conn)
+        backfill_levels_set_at(conn)
         _add_column_if_missing(conn, "ai_chats", "provider", "TEXT NOT NULL DEFAULT 'anthropic'")
         backfill_dividend_snapshots(conn)
         conn.executescript(

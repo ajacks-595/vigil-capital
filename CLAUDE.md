@@ -171,7 +171,8 @@ All timestamps are ISO-8601 UTC strings (`YYYY-MM-DDTHH:MM:SSZ`). Dates are
 | alert_threshold_pct| REAL    | "approaching" band %, default from settings (5.0)  |
 | notes              | TEXT    | nullable                                           |
 | created_at         | TEXT    | ISO                                                |
-| updated_at         | TEXT    | ISO                                                |
+| updated_at         | TEXT    | ISO, any edit                                      |
+| levels_set_at      | TEXT    | ISO, when the target or stop-loss last changed; NULL without either |
 
 Shares and cost are **derived** from `purchases`, never stored on `holdings`.
 
@@ -223,11 +224,17 @@ one short.
   inverse in price, so cost is unchanged. Read trades for any sum through
   `dashboard.load_trades` or `splits.trades`, never straight from the tables.
 - `applied = 0` records the answer "my figures already allow for it".
-- **The target and stop-loss move with a split** if they were set before it, which the
-  holding's `updated_at` tells: so only the user's own edits may change that column.
+- **The target and stop-loss move with a split** if they were set before it
+  (`levels_set_at`, never `updated_at`: saving a note is not setting a stop).
   `splits.record` says what it did (`target_price`, `stop_loss`, `levels_kept`).
-- **Until it is recorded** (at most 14 days), a target hit or stop breached is held:
-  `splits.waiting`, `split_waiting` on the holding, and one message about the split.
+- **Until it is recorded** (at most 14 days), a held share with a published split has
+  `split_waiting`. An alert that it explains is held (`held_alert`), with a message about the
+  split instead, and the day's value is not stored (`history_waits_for`).
+- **Yahoo's list** comes with the dividend info (one download). After a price moves by 8% or
+  more it is read again at once, and once more an hour later, as the price can show a split
+  first; until then the day's value waits. A sync always asks again where counts differ.
+- A dividend typed as an amount per share, for a day before a recorded split, gets the
+  shares of that day in `shares_at_record`: the amount was for those.
 - **Yahoo's list is not proof.** It includes price adjustments for spin-offs (AT&T, 1.324 in
   2022). For a synced holding a split is recorded only if it makes the count equal the
   broker's; for a typed one the user is asked, and ratios no company would choose are left
@@ -297,6 +304,7 @@ served stale if the refetch fails.
 | income_all_time_gbp | REAL |                                            |
 | created_at          | TEXT | ISO                                        |
 
+Not written while a price is missing, or may be a split's (§4 splits).
 Upserted by the background checks (§5) and on each `GET /api/portfolio` for `all`
 or `dividend`, so a daily point accrues. `backfill_dividend_snapshots` copies older
 `all` rows to `dividend` for days before the first swing holding, when the two were
@@ -405,6 +413,7 @@ alert band 0–100.
       prices_as_of,            // the oldest up-to-date price ("Prices from 14:32")
       stale_prices,            // [{ ticker, as_of }] Yahoo didn't renew
       fx_fallback,             // true when the hard-coded FX rate was used
+      history_waits_for,       // [ticker] whose price may be a split's: today isn't stored
       values_incomplete, unpriced_tickers,   // price-gain/return cover only priced holdings
       concentration_warnings,   // [{ type:'holding'|'sector', label, pct }] (§ thresholds 25/40%; a ticker's accounts are added up)
       as_of
@@ -425,7 +434,7 @@ alert band 0–100.
       allocation_pct,
       target_price, stop_loss, alert_threshold_pct,
       alert_state,            // see §7
-      split_waiting,          // { split_date, new_shares, old_shares } | null (§4 splits)
+      split_waiting,          // { split_date, new_shares, old_shares, held_alert } | null (§4)
       target_distance_pct, stop_distance_pct, range_position_pct,
       opened_date, days_held, closed_trades_count,
       fx_approximate
@@ -513,7 +522,8 @@ alert band 0–100.
   sales, dividends, settings, snapshots).
 - `POST /api/restore` — **replace all** user data from a backup JSON (atomic;
   table/column names whitelisted against the schema; values type-checked per
-  column; tickers validated; rejected with 400 and nothing changed if any row
+  column, then held to the forms' rules by `services/restore.py`: dates, ranges, currencies,
+  splits, and shares sold that weren't held; rejected with 400 and nothing changed if any row
   references a missing holding, a main table is absent (a file cut short), or it has no
   holdings while the app has some). Settings are checked as `PUT /api/settings` checks them;
   unusable ones get their defaults and are named in `settings_reset`. Clears market
@@ -521,8 +531,8 @@ alert band 0–100.
 - `POST /api/notify/test` — send a test message to the configured webhook.
   Alerts (target hit / stop breached) are queued on portfolio load and delivered
   on a background thread, deduped per (holding, state) for 24h; a failed delivery
-  is retried no sooner than 15 min later (`services/notify.py`). Private addresses are
-  allowed, link-local ones (cloud metadata) never.
+  is retried no sooner than 15 min later (`services/notify.py`). Connects through
+  `services/net.py` (§12).
 - `GET|POST /setup` — create the password; works only while there isn't one (§12).
 - `GET|POST /login`, `POST /logout`.
 
@@ -781,7 +791,8 @@ Adding a service: a module with the parts listed in `ai_providers/base.py`, one 
 `services/connections.py`, `routes/connections.py`, `connections.js`. The panel opens from
 Settings, the Ask tab's setup text, and Accounts and cash.
 - Saved in `<db dir>/.connections.json`, mode 600, written whole under a lock. Not in the
-  database, so in neither the JSON backup nor a database copy.
+  database, so in neither the JSON backup nor a database copy. A damaged file is put aside
+  as `.connections.json.damaged-<time>`, never overwritten.
 - **A key goes in and never comes out.** `GET /api/connections` says only whether there is
   one. No route, message or log may contain a key or part of one; the tests search for it.
 - **Tried before it is kept,** with a request that costs nothing, so a mistyped key can't
@@ -835,12 +846,14 @@ vigil-capital/
 │   │   ├── ai_providers/     # base.py, http.py, and claude, gemini, lumo, ollama
 │   │   ├── connections.py    # keys for Trading 212 and the AI services (§8d)
 │   │   ├── splits.py         # share splits: restating trades, finding and recording them
+│   │   ├── restore.py        # what a backup must pass before it replaces everything
 │   │   ├── scheduler.py      # background checks: one worker leads, via a file lock
 │   │   ├── fx.py             # GBP/USD and other rates (cached); back-fills trade rates
 │   │   ├── prices.py         # current price + name + annual-dividend rate (cached)
 │   │   ├── dividends.py      # dividend schedule/history from yfinance (cached, upserted)
 │   │   ├── news.py           # per-ticker Yahoo news, merged & deduped (cached)
 │   │   ├── notify.py         # webhook alerts (background delivery, deduped)
+│   │   ├── net.py            # connecting to an address the user typed (§12)
 │   │   ├── parallel.py       # concurrent per-ticker fetches (own app context each)
 │   │   └── t212.py           # optional read-only Trading 212 sync (Basic Auth, paginated)
 │   ├── core/
@@ -889,6 +902,8 @@ vigil-capital/
 │   ├── test_splits.py        # share splits: sums, matching the broker, asking
 │   ├── test_code_review.py   # regressions from the outside review of 2026-12-30
 │   ├── test_code_review_2.py # and from the second one that day; runs scripts/backup.sh
+│   ├── test_code_review_3.py # and the third: value history, restore rules, currencies
+│   ├── test_net.py           # webhook and AI connections, against real local servers
 │   ├── test_sign_in.py       # that no route works without signing in
 │   ├── test_connections.py   # keys: tried first, never sent back, swapped accounts
 │   ├── test_appearance.py    # layouts/themes: saving, fallback, readable colours
@@ -1009,6 +1024,11 @@ Implemented in `app/security.py`, run before every request:
 - `Strict-Transport-Security` is added when `COOKIE_SECURE` is set.
 - All SQL uses **parameterised queries** (no string interpolation) — guards
   against injection even though input is local.
+- **Addresses the user types** (the webhook, Ollama) are connected to through
+  `services/net.py` only: private ones are fine, link-local ones never, as cloud servers
+  keep credentials there, nor the few others known for that. Ollama's is an address and an
+  optional path, with nothing after it that could swallow what Vigil adds. The name is looked up once and that address is used, so it can't
+  change between the check and the connection. The certificate is still checked by name.
 - yfinance failures are caught and never crash a request (502 + stale cache).
 - Runs as a **non-root** user in the container.
 
@@ -1137,3 +1157,24 @@ here are on the maintainer's machine, not in the repository.
 - **Run the scripts**, don't read them: `backup.sh` against a real server, with a wrong
   password and an empty app.
 - *Status:* `tests/test_code_review_2.py`.
+
+**2026-12-30, third review**
+- **A timestamp means one thing.** Assert that an edit to any other field, and a form saved
+  unchanged, leaves `levels_set_at` as it was.
+- **What the day's stored value would say.** On a split, assert the snapshot as well as the
+  page, with Yahoo's list cached from before, and with the price ahead of the list.
+- **A restore against the forms' rules**, one bad value at a time, and always beside it that
+  Vigil's own backup restores, with broker records that break those rules (a real account has
+  shares sold that its history never explains).
+- **A guess is not an answer.** Drop the currency from a quote and assert the stored one stays.
+- *Status:* `tests/test_code_review_3.py`.
+
+**2026-12-30, pull request 7** (JameZUK)
+- **Checked, then used.** Where an address, a file or a count is checked first and used after,
+  change it in between and assert the checked one is used.
+- **Test what runs.** No code path may depend on whether a test replaced something: use a real
+  server on this machine instead. Rationale: the webhook tests had replaced the one call that
+  mattered, and an Ollama on an IPv6 address without a port had never worked.
+- **Every way to write it.** A blocked address as a number, percent-encoded, with a network
+  card's name, and through a proxy; and beside them, home and VPN addresses that must work.
+- *Status:* `tests/test_net.py`.

@@ -378,15 +378,14 @@ function renderSwingPnl(active) {
 }
 
 function alertPill(h) {
-  if (h.split_waiting) {
-    return `<span class="alert-pill split_waiting" title="The price is for new shares, your target and stop-loss for old ones. Record the split, or sync Trading 212.">${splitText(h.split_waiting)} split</span>`;
-  }
-  return h.alert_state && h.alert_state !== "none"
-    ? `<span class="alert-pill ${esc(h.alert_state)}">${ALERT_LABEL[h.alert_state] || "—"}</span>` : "";
+  const s = h.split_waiting;
+  return (s ? `<span class="alert-pill split_waiting" title="Split on ${esc(s.split_date)}. The price is for new shares and your number is still of old ones. Record the split, or sync Trading 212.">${splitText(s)} split</span>` : "")
+    + (h.alert_state && h.alert_state !== "none"
+      ? `<span class="alert-pill ${esc(h.alert_state)}">${ALERT_LABEL[h.alert_state] || "—"}</span>` : "");
 }
 
 function renderProximity(h) {
-  if (h.split_waiting) return `<div class="prox-cell">${alertPill(h)}</div>`;
+  if (h.split_waiting && h.split_waiting.held_alert) return `<div class="prox-cell">${alertPill(h)}</div>`;
   const bar = proximityBar(h.range_position_pct, h.alert_state);
   const parts = [];
   if (h.target_distance_pct != null) {
@@ -1562,7 +1561,7 @@ async function openManage(holdingId) {
       </div>
       <div class="row2">
         <div class="field"><label>First day as new shares</label><input name="split_date" type="date" max="${todayISO()}" required></div>
-        ${h.target_price || h.stop_loss ? `<p class="hint">Your target and stop-loss change to match, unless you've edited this holding since that day.</p>` : ""}
+        ${h.target_price || h.stop_loss ? `<p class="hint">Your target and stop-loss change to match, unless you've set them since that day.</p>` : ""}
       </div>
       <div class="form-error" data-err></div>
       <div class="actions"><button type="submit" class="btn btn-sm">+ Record split</button></div>

@@ -166,7 +166,7 @@ def build_portfolio(book: str | None = None) -> dict:
             [h for h in everything if h.get("account_type") not in TAX_FREE_ACCOUNTS],
             purchases_by, dividends_by, {}, fx, settings,
             sales_by_holding=sales_by, interest=interest)["tax_years"]
-    _hold_alerts_for_splits(data["holdings"], {h["id"]: h for h in holdings}, purchases_by)
+    _note_splits(data, {h["id"]: h for h in holdings}, purchases_by)
     data["book_counts"] = repo.count_holdings_by_book()
     tickers = Counter(h["ticker"] for h in everything)
     data["in_two_accounts"] = sorted(t for t, n in tickers.items() if n > 1)
@@ -185,17 +185,27 @@ def _keep_quote_currencies(holdings: list[dict], market_map: dict[str, dict]) ->
         repo.commit()
 
 
-def _hold_alerts_for_splits(computed: list[dict], stored: dict[int, dict],
-                            purchases_by: dict) -> None:
+def _note_splits(data: dict, stored: dict[int, dict], purchases_by: dict) -> None:
     """A split that isn't recorded yet looks like a crash, or a boom: the price is for new
-    shares, the target and stop-loss for old ones. Such an alert is held, and the holding
-    gets `split_waiting` instead."""
-    for h in computed:
+    shares, the number held is of old ones. The holding gets `split_waiting`, with the alert
+    that it explains, if any, in place of that alert. The day's value isn't kept until it is
+    known to be right (`history_waits_for`)."""
+    held, unsure = [h for h in data["holdings"] if h["shares"]], set()
+    splits.look_up(h["ticker"] for h in held)
+    for h in data["holdings"]:
         h["split_waiting"] = None
-        if h["alert_state"] in ("target_hit", "stop_breached"):
-            h["split_waiting"] = splits.waiting(stored[h["id"]], purchases_by.get(h["id"], []))
-            if h["split_waiting"]:
+    for h in held:
+        holding = stored[h["id"]]
+        split = splits.waiting(holding, purchases_by.get(h["id"], []))
+        if split or splits.too_soon_to_tell(holding):
+            unsure.add(h["ticker"])
+        if split:
+            explains = (h["alert_state"] in ("target_hit", "stop_breached")
+                        and splits.levels_are_older(holding, split["split_date"]))
+            h["split_waiting"] = {**split, "held_alert": h["alert_state"] if explains else None}
+            if explains:
                 h["alert_state"] = "none"
+    data["summary"]["history_waits_for"] = sorted(unsure)
 
 
 def build_realised(book: str = "all", timeframe: str = "all") -> dict:
@@ -213,13 +223,14 @@ def build_realised(book: str = "all", timeframe: str = "all") -> dict:
 def record_snapshot(data: dict, book: str = "all") -> bool:
     """Upsert today's value-over-time snapshot from a computed portfolio.
 
-    Skipped while any price is missing or FX is the hard-coded fallback: the
-    day's point is last-write-wins, so recording an outage would leave a
-    permanent false cliff in the value history. Never raises.
+    Skipped while any price is missing, FX is the hard-coded fallback, or a price
+    may be a split's: the day's point is last-write-wins, so recording any of these
+    would leave a permanent false cliff in the value history. Never raises.
     """
     try:
         s = data["summary"]
-        if s.get("values_incomplete") or s.get("fx_fallback") or not data["holdings"]:
+        if (s.get("values_incomplete") or s.get("fx_fallback") or s.get("history_waits_for")
+                or not data["holdings"]):
             return False
         repo.upsert_snapshot(
             date=today_utc().isoformat(),

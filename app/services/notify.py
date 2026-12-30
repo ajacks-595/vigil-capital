@@ -9,28 +9,25 @@ errors or logs.
 """
 from __future__ import annotations
 
-import ipaddress
+import contextlib
 import logging
 import socket
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
+import requests
 from flask import current_app
+from requests.adapters import HTTPAdapter
+from requests.utils import get_environ_proxies, select_proxy
+from urllib3 import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.connection import HTTPConnection, HTTPSConnection
 
 from .. import cache
 from ..db import connect
 from ..repository import get_setting
+from . import net
 
 logger = logging.getLogger(__name__)
-
-try:  # requests ships with yfinance in the image; guard so imports never fail
-    import requests
-    _REAL_REQUESTS = requests
-    _REAL_POST = requests.post
-except Exception:  # pragma: no cover
-    requests = None
-    _REAL_REQUESTS = None
-    _REAL_POST = None
 
 _DEDUPE_TTL = 60 * 60 * 24  # a given (holding, alert) notifies at most once/day
 _RETRY_TTL = 15 * 60        # after a failed delivery, retry no sooner than this
@@ -58,118 +55,59 @@ def _redact(url: str) -> str:
         return "<invalid url>"
 
 
-class _BlockedAddress(Exception):
-    """Target resolved to a link-local address (e.g. cloud metadata)."""
+class _Http(HTTPConnection):
+    def _new_conn(self) -> socket.socket:
+        return net.connect(self._dns_host, self.port, self.timeout)
 
 
-def _is_link_local_addr(addr: str) -> bool:
-    ip = ipaddress.ip_address(addr.split("%")[0])
-    return (getattr(ip, "ipv4_mapped", None) or ip).is_link_local
+class _Https(HTTPSConnection):
+    def _new_conn(self) -> socket.socket:  # the certificate is checked after this, as ever
+        return net.connect(self._dns_host, self.port, self.timeout)
 
 
-def _connect_pinned(host: str, port: int, timeout: float | None) -> socket.socket:
-    """Resolve `host` once, refuse link-local addresses, and connect directly
-    to the validated IP so DNS rebinding between check and connect is impossible."""
-    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    for *_, sockaddr in infos:
-        if _is_link_local_addr(str(sockaddr[0])):
-            raise _BlockedAddress("that address isn't allowed")
-    last_err: OSError | None = None
-    for family, socktype, proto, _, sockaddr in infos:
-        sock = socket.socket(family, socktype, proto)
-        try:
-            if timeout is not None:
-                sock.settimeout(timeout)
-            sock.connect(sockaddr)
-            return sock
-        except OSError as exc:
-            sock.close()
-            last_err = exc
-    raise last_err or OSError("could not connect")
+class _HttpPool(HTTPConnectionPool):
+    ConnectionCls = _Http  # type: ignore[assignment]
 
 
-def _safe_session():
-    """A requests.Session that validates and connects to the resolved IP in one step."""
-    from requests.adapters import HTTPAdapter
-    from urllib3.connection import HTTPConnection as _Urllib3HTTPConnection
-    from urllib3.connection import HTTPSConnection as _Urllib3HTTPSConnection
-    from urllib3.connectionpool import HTTPConnectionPool as _Urllib3HTTPPool
-    from urllib3.connectionpool import HTTPSConnectionPool as _Urllib3HTTPSPool
-    from urllib3.exceptions import ConnectTimeoutError, NameResolutionError, NewConnectionError
-    from urllib3.poolmanager import PoolManager as _Urllib3PoolManager
+class _HttpsPool(HTTPSConnectionPool):
+    ConnectionCls = _Https  # type: ignore[assignment]
 
-    class _SafeHTTPConn(_Urllib3HTTPConnection):
-        def _new_conn(self) -> socket.socket:
-            try:
-                return _connect_pinned(self._dns_host, self.port, self.timeout)
-            except _BlockedAddress:
-                raise
-            except socket.gaierror as e:
-                raise NameResolutionError(self.host, self, e) from e
-            except TimeoutError as e:
-                raise ConnectTimeoutError(self, f"Connection to {self.host} timed out.") from e
-            except OSError as e:
-                raise NewConnectionError(self, f"Failed to establish a new connection: {e}") from e
 
-    class _SafeHTTPSConn(_Urllib3HTTPSConnection):
-        def _new_conn(self) -> socket.socket:
-            try:
-                return _connect_pinned(self._dns_host, self.port, self.timeout)
-            except _BlockedAddress:
-                raise
-            except socket.gaierror as e:
-                raise NameResolutionError(self.host, self, e) from e
-            except TimeoutError as e:
-                raise ConnectTimeoutError(self, f"Connection to {self.host} timed out.") from e
-            except OSError as e:
-                raise NewConnectionError(self, f"Failed to establish a new connection: {e}") from e
+class _Checked(HTTPAdapter):
+    """Makes `requests` connect through `net`."""
 
-    class _SafeHTTPPool(_Urllib3HTTPPool):
-        ConnectionCls = _SafeHTTPConn  # type: ignore[assignment]
+    def init_poolmanager(self, *args, **kwargs) -> None:
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _HttpPool, "https": _HttpsPool}
 
-    class _SafeHTTPSPool(_Urllib3HTTPSPool):
-        ConnectionCls = _SafeHTTPSConn  # type: ignore[assignment]
 
-    class _SafeAdapter(HTTPAdapter):
-        def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
-            self.poolmanager = _Urllib3PoolManager(
-                num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
-            self.poolmanager.pool_classes_by_scheme = {
-                "http": _SafeHTTPPool, "https": _SafeHTTPSPool}
-
-    assert _REAL_REQUESTS is not None
-    s = _REAL_REQUESTS.Session()
-    adapter = _SafeAdapter()
-    s.mount("http://", adapter)
-    s.mount("https://", adapter)
-    return s
+def _send(url: str, body: dict) -> int:
+    """POST it, and return the status of the reply."""
+    if select_proxy(url, get_environ_proxies(url)):
+        # The proxy will look the name up and connect, so this look is all there is.
+        parts = urlsplit(url)
+        with contextlib.suppress(OSError):
+            net.resolve(unquote(parts.hostname or ""), parts.port or 443)
+    with requests.Session() as session:
+        session.mount("http://", _Checked())
+        session.mount("https://", _Checked())
+        # No redirects: the message goes to the configured address or nowhere.
+        return session.post(url, json=body, timeout=_TIMEOUT, allow_redirects=False).status_code
 
 
 def _post(wtype: str, url: str, message: str) -> tuple[bool, str]:
-    if requests is None:
-        return False, "HTTP client unavailable"
-    use_safe = requests is _REAL_REQUESTS and getattr(requests, "post", None) is _REAL_POST
-    if not use_safe and _link_local(url):
-        return False, "that address isn't allowed"
     try:
-        # No redirects: the message goes to the configured address or nowhere.
-        if use_safe:
-            with _safe_session() as sess:
-                resp = sess.post(url, json=_payload(wtype, message), timeout=_TIMEOUT,
-                                 allow_redirects=False)
-        else:
-            resp = requests.post(url, json=_payload(wtype, message), timeout=_TIMEOUT,
-                                 allow_redirects=False)
-    except _BlockedAddress:
-        return False, "that address isn't allowed"
+        status = _send(url, _payload(wtype, message))
+    except net.BlockedAddress as exc:
+        return False, str(exc)
     except Exception as exc:  # noqa: BLE001
         # The exception text includes the full URL (and so the token): log and
         # return only the error class.
         logger.warning("notification POST to %s failed: %s", _redact(url),
                        type(exc).__name__)
         return False, f"request failed ({type(exc).__name__})"
-    if resp.status_code >= 300:
-        return False, f"webhook returned HTTP {resp.status_code}"
+    if status >= 300:
+        return False, f"webhook returned HTTP {status}"
     return True, "sent"
 
 
@@ -180,21 +118,6 @@ def _usable(wtype: str, url: str) -> str | None:
     if not (url.startswith("http://") or url.startswith("https://")):
         return "webhook URL must be http(s)"
     return None
-
-
-def _link_local(url: str) -> bool:
-    """Does the address lead to a link-local one, where cloud servers keep their own
-    credentials? Private addresses are allowed: a home Mattermost has one."""
-    try:
-        parts = urlsplit(url)
-        found = socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
-    except (OSError, ValueError):
-        return False  # the request itself will fail and say so
-    for *_, sockaddr in found:
-        ip = ipaddress.ip_address(str(sockaddr[0]).split("%")[0])
-        if (getattr(ip, "ipv4_mapped", None) or ip).is_link_local:
-            return True
-    return False
 
 
 def send(message: str) -> tuple[bool, str]:
@@ -248,6 +171,8 @@ def notify_alerts(holdings: list[dict]) -> None:
         pending = []
         for h in holdings:
             state, split = h.get("alert_state"), h.get("split_waiting")
+            if split and not split.get("held_alert"):
+                split = None  # it explains no alert
             if split:
                 state = f"split:{split['split_date']}"
             elif state not in _ALERTABLE:

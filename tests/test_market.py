@@ -153,12 +153,9 @@ class PenceDividendRateTests(unittest.TestCase):
 
         from app.services import market
         today = datetime.now(timezone.utc).date()
-        history = [{"ex_date": (today - timedelta(days=ago)).isoformat(),
-                    "amount_per_share": amount} for ago, amount in payments]
-        ticker = mock.Mock(info=info)
-        with mock.patch.object(market, "make_ticker", return_value=ticker), \
-                mock.patch.object(market, "fetch_dividend_history",
-                                  return_value=sorted(history, key=lambda r: r["ex_date"])):
+        paid = {(today - timedelta(days=ago)).isoformat(): amount for ago, amount in payments}
+        ticker = mock.Mock(info=info, dividends=paid, splits={})
+        with mock.patch.object(market, "make_ticker", return_value=ticker):
             return market.fetch_dividend_meta("X")["annual_dividend_usd"]
 
     QUARTERLY = [(300, 2.59), (210, 2.67), (120, 2.67), (30, 2.67)]

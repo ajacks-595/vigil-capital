@@ -30,6 +30,7 @@ from ..services import dashboard, scheduler, splits
 from ..services import news as news_service
 from ..services import notify as notify_service
 from ..services import prices as price_service
+from ..services import restore as restore_service
 from ..services import t212 as t212_service
 from ..services.parallel import map_in_app_context
 from ..validation import (
@@ -192,31 +193,22 @@ def restore():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict) or not isinstance(payload.get("tables"), dict):
         return api_error("invalid backup file (expected a Vigil backup JSON)")
-    # Every backup has these, so one without them is cut short. A restore replaces
-    # everything, and would leave nothing.
-    for table in ("holdings", "purchases", "sales", "dividends"):
-        rows = payload["tables"].get(table)
-        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-            return api_error(f"this backup is incomplete (no list of {table}), so nothing was changed")
-    if not payload["tables"]["holdings"] and list_holdings():
-        return api_error("this backup has no holdings in it, so nothing was changed")
-    for row in payload["tables"]["holdings"]:
-        ticker = str(row.get("ticker") or "").strip().upper()
-        if not TICKER_RE.match(ticker):
-            return api_error(f"invalid ticker in backup: {ticker[:20]!r}")
+    wrong = restore_service.problem(payload["tables"], replacing=bool(list_holdings()))
+    if wrong:
+        return api_error(f"{wrong}, so nothing was changed")
     settings, reset = _settings_from_backup(payload["tables"].get("settings"))
     try:
         counts = import_all({**payload, "tables": {**payload["tables"], "settings": settings}})
     except (ValueError, sqlite3.IntegrityError) as exc:
         # Nothing was changed (the import is atomic); the message is ours or
         # SQLite's constraint text, both safe to show.
-        return api_error(f"restore failed: {exc}", 400)
+        return api_error(f"restore failed: {exc}, so nothing was changed", 400)
     except Exception:  # noqa: BLE001
         logger.exception("restore failed")
         return api_error("restore failed (see server log)", 500)
     # Restored holdings differ from the old ones — clear market/history caches.
     for prefix in ("price:", "divmeta:", "divhist:", "divsync:", "news:", "fx:",
-                   "hist:", "splits:", "t212resume:"):
+                   "hist:", "splits:", "jump:", "t212resume:"):
         cache.clear_prefix(prefix)
     return api_ok({"restored": counts, "settings_reset": reset})
 

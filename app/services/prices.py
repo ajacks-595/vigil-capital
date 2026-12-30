@@ -8,7 +8,7 @@ import logging
 from .. import cache
 from ..repository import get_setting_int
 from . import dividends as dividend_service
-from . import market
+from . import market, splits
 from .parallel import map_in_app_context
 
 logger = logging.getLogger(__name__)
@@ -18,12 +18,24 @@ def _ttl_seconds() -> int:
     return get_setting_int("price_cache_minutes", 20) * 60
 
 
+# A price that moves this much between two looks may be a split's doing.
+_JUMP = 1.08
+
+
+def _fetch_quote(symbol: str, key: str) -> dict:
+    new = market.fetch_quote(symbol)
+    last = ((cache.get_entry(key) or {}).get("value") or {}).get("price_usd")
+    if last and new.get("price_usd") and not 1 / _JUMP < new["price_usd"] / last < _JUMP:
+        splits.note_jump(symbol)
+    return new
+
+
 def get_quote(symbol: str) -> dict:
     """Return {price_usd, name, currency, stale, price_source}. Never raises."""
     symbol = symbol.upper()
     try:
-        result = cache.cached_call(
-            f"price:{symbol}", _ttl_seconds(), lambda: market.fetch_quote(symbol))
+        key = f"price:{symbol}"
+        result = cache.cached_call(key, _ttl_seconds(), lambda: _fetch_quote(symbol, key))
         val = result["value"]
         # Neutralise any non-positive price that may sit in a pre-guard cache row.
         price = val.get("price_usd")

@@ -9,7 +9,6 @@ request's own thread takes lines from it, yielding None when there is nothing ye
 from __future__ import annotations
 
 import contextlib
-import ipaddress
 import json
 import queue
 import socket
@@ -22,6 +21,7 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from typing import Any
 from urllib.parse import urlsplit
 
+from .. import net
 from .base import PING_SECONDS, AIError
 
 _CONNECT_SECONDS = 10
@@ -53,51 +53,28 @@ class Refused(Exception):
         super().__init__(f"HTTP {status} {self.code}".strip())
 
 
-class BlockedAddress(AIError):
-    """The target resolves to a link-local address (e.g. cloud metadata)."""
+def _open(conn: HTTPConnection) -> socket.socket:
+    try:
+        return net.connect(conn.host, conn.port, conn.timeout)
+    except net.BlockedAddress as exc:
+        raise AIError("That address isn't allowed.") from exc
 
 
-def _is_link_local(addr: str) -> bool:
-    ip = ipaddress.ip_address(addr.split("%")[0])
-    return (getattr(ip, "ipv4_mapped", None) or ip).is_link_local
-
-
-def _connect_safe(host: str, port: int, timeout: float) -> socket.socket:
-    """Resolve `host` once, refuse link-local addresses, and connect to the
-    validated IP directly (no second DNS lookup / TOCTOU window)."""
-    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    for *_, sockaddr in infos:
-        if _is_link_local(str(sockaddr[0])):
-            raise BlockedAddress("That address isn't allowed.")
-    last_err: OSError | None = None
-    for family, socktype, proto, _, sockaddr in infos:
-        sock = socket.socket(family, socktype, proto)
-        try:
-            sock.settimeout(timeout)
-            sock.connect(sockaddr)
-            return sock
-        except OSError as exc:
-            sock.close()
-            last_err = exc
-    raise last_err or OSError("could not connect")
-
-
-class _SafeHTTPConnection(HTTPConnection):
+class _Http(HTTPConnection):
     def connect(self) -> None:
-        self.sock = _connect_safe(self.host, self.port, self.timeout or _CONNECT_SECONDS)
+        self.sock = _open(self)
 
 
-class _SafeHTTPSConnection(HTTPSConnection):
-    def __init__(self, host: str, port: int | None = None, *, timeout: float,
-                 context: ssl.SSLContext):
-        super().__init__(host, port, timeout=timeout, context=context)
-        self._ssl_context = context
+class _Https(HTTPSConnection):
+    def __init__(self, host: str, port: int | None, timeout: float) -> None:
+        self._tls = ssl.create_default_context()  # checks the certificate and its name
+        super().__init__(host, port, timeout=timeout, context=self._tls)
 
     def connect(self) -> None:
-        sock = _connect_safe(self.host, self.port, self.timeout or _CONNECT_SECONDS)
+        sock = _open(self)
         try:
-            self.sock = self._ssl_context.wrap_socket(sock, server_hostname=self.host)
-        except Exception:
+            self.sock = self._tls.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
             sock.close()
             raise
 
@@ -105,10 +82,9 @@ class _SafeHTTPSConnection(HTTPSConnection):
 def _connection(url: str, timeout: float) -> tuple[HTTPConnection, str]:
     parts = urlsplit(url)
     path = parts.path + (f"?{parts.query}" if parts.query else "")
-    if parts.scheme == "https":
-        return _SafeHTTPSConnection(parts.hostname or "", parts.port, timeout=timeout,
-                                    context=ssl.create_default_context()), path
-    return _SafeHTTPConnection(parts.hostname or "", parts.port, timeout=timeout), path
+    kind = _Https if parts.scheme == "https" else _Http
+    # The port is always given: without it the end of an IPv6 address is taken for one.
+    return kind(parts.hostname or "", parts.port or kind.default_port, timeout=timeout), path
 
 
 def _headers(headers: dict[str, str]) -> dict[str, str]:

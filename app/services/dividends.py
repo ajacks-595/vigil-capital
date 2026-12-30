@@ -20,7 +20,7 @@ from ..repository import (
     set_holding_country,
     upsert_yfinance_dividend,
 )
-from . import market
+from . import market, splits
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,8 @@ def _fetch_meta(symbol: str, key: str) -> dict:
     say. Half an answer used to replace a whole one, and the yearly income and the
     expected dividends went with it."""
     new = market.fetch_dividend_meta(symbol)
+    if (listed := new.pop("splits", None)) is not None:
+        splits.keep(symbol, listed)
     last = (cache.get_entry(key) or {}).get("value") or {}
     # Its history then is the proof, or was already missing from the last answer.
     paid_before = bool(last.get("history")) or bool(last and _is_partial(last)

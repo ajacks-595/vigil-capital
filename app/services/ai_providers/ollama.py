@@ -28,7 +28,10 @@ def _server() -> str:
     url = setting("OLLAMA_URL").rstrip("/").removesuffix("/api").removesuffix("/v1")
     try:
         parts = urlsplit(url)
-        ok = parts.scheme in ("http", "https") and parts.hostname and (parts.port or True)
+        ok = (parts.scheme in ("http", "https") and parts.hostname and (parts.port or True)
+              # After a ? or # the path added to it would be lost. A name and password in it
+              # were never sent. (An empty fragment is "", so look for the sign itself.)
+              and not {"?", "#"} & set(url) and parts.username is None)
     except ValueError:
         ok = False
     if not ok:

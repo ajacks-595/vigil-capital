@@ -13,6 +13,7 @@ from typing import Any
 
 from .db import (
     backfill_dividend_snapshots,
+    backfill_levels_set_at,
     get_db,
     seed_default_settings,
     utcnow_iso,
@@ -139,6 +140,7 @@ def import_all(data: dict) -> dict:
         seed_default_settings(db)
         # Backups from before snapshots were keyed by book: keep the chart's history.
         backfill_dividend_snapshots(db)
+        backfill_levels_set_at(db)
         # The restored ledger may lack broker history that was synced before.
         db.execute("DELETE FROM meta WHERE substr(key, 1, 5) = 't212:'")
         db.commit()
@@ -315,9 +317,10 @@ def create_holding(*, ticker: str, name: str | None = None,
     cur = db.execute(
         "INSERT INTO holdings(ticker, name, sector, currency, account_type, book, "
         "target_price, stop_loss, alert_threshold_pct, notes, withholding_pct, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "created_at, updated_at, levels_set_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (ticker.upper(), name, sector, currency, account_type, book, target_price,
-         stop_loss, alert_threshold_pct, notes, withholding_pct, now, now),
+         stop_loss, alert_threshold_pct, notes, withholding_pct, now, now,
+         None if target_price is None and stop_loss is None else now),
     )
     if commit:
         db.commit()
@@ -334,6 +337,10 @@ def update_holding(holding_id: int, fields: dict) -> dict | None:
     updates = {k: v for k, v in fields.items() if k in _HOLDING_UPDATE_KEYS}
     if updates:
         db = get_db()
+        now = get_holding(holding_id) or {}
+        # The form sends every field, so only a different value counts as setting it.
+        if any(k in updates and updates[k] != now.get(k) for k in ("target_price", "stop_loss")):
+            updates["levels_set_at"] = utcnow_iso()
         cols = ", ".join(f"{k} = ?" for k in updates)  # keys are whitelisted
         params = list(updates.values()) + [utcnow_iso(), holding_id]
         db.execute(
@@ -343,13 +350,12 @@ def update_holding(holding_id: int, fields: dict) -> dict | None:
 
 
 def set_holding_currency(holding_id: int, currency: str) -> None:
-    """As Yahoo has it. Does not commit, and leaves updated_at alone."""
+    """As Yahoo has it. Does not commit."""
     get_db().execute("UPDATE holdings SET currency = ? WHERE id = ?", (currency, holding_id))
 
 
 def set_holding_name(holding_id: int, name: str) -> None:
-    """Does not commit (used inside a broker sync's single transaction), and leaves
-    updated_at alone: it says when the user last touched the target and stop-loss."""
+    """Does not commit (used inside a broker sync's single transaction)."""
     get_db().execute("UPDATE holdings SET name = ? WHERE id = ?", (name, holding_id))
 
 

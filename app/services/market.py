@@ -18,8 +18,6 @@ from email.utils import parsedate_to_datetime
 from statistics import median
 from urllib.parse import urlsplit
 
-from ..validation import listing_currency
-
 logger = logging.getLogger(__name__)
 
 try:
@@ -154,7 +152,7 @@ def fetch_quote(symbol: str) -> dict:
     return {
         "price_usd": price,
         "name": info.get("longName") or info.get("shortName"),
-        "currency": currency or listing_currency(symbol),
+        "currency": currency,  # None if Yahoo didn't say: the stored one stands
     }
 
 
@@ -281,7 +279,10 @@ def _infer_frequency(ex_dates_sorted: list[str]) -> str | None:
 
 def fetch_dividend_history(symbol: str, limit: int = 40) -> list[dict]:
     """Historical ex-dividends as [{ex_date, amount_per_share}], oldest→newest."""
-    ticker = make_ticker(symbol)
+    return _dividends_of(make_ticker(symbol), symbol, limit)
+
+
+def _dividends_of(ticker, symbol: str, limit: int = 40) -> list[dict]:
     try:
         series = ticker.dividends
     except Exception as exc:  # noqa: BLE001
@@ -306,8 +307,12 @@ def fetch_dividend_history(symbol: str, limit: int = 40) -> list[dict]:
 def fetch_splits(symbol: str) -> list[dict]:
     """Past splits as [{date, ratio}], oldest first: 3.0 for 3 for 1, 0.125 for 1 for 8.
     Includes price adjustments that aren't splits (see services/splits.py)."""
+    return _splits_of(make_ticker(symbol), symbol)
+
+
+def _splits_of(ticker, symbol: str) -> list[dict]:
     try:
-        items = list(make_ticker(symbol).splits.items())
+        items = list(ticker.splits.items())
     except Exception as exc:  # noqa: BLE001
         raise MarketDataError(f"split history failed for {symbol}: {exc}") from exc
     rows = [{"date": _ts_to_date(ts), "ratio": _finite_positive(ratio)} for ts, ratio in items]
@@ -347,9 +352,13 @@ def fetch_dividend_meta(symbol: str) -> dict:
     history: list[dict] = []
     history_ok = True
     try:
-        history = fetch_dividend_history(symbol)
+        history = _dividends_of(ticker, symbol)
     except MarketDataError:
         history_ok = False
+    try:
+        splits = _splits_of(ticker, symbol)  # yfinance has them from the same download
+    except MarketDataError:
+        splits = None
 
     frequency = _infer_frequency([r["ex_date"] for r in history])
 
@@ -395,6 +404,7 @@ def fetch_dividend_meta(symbol: str) -> dict:
         # Kept with the meta so one refresh doesn't download it twice; None when
         # the download failed (an empty list means "never paid a dividend").
         "history": history if history_ok else None,
+        "splits": splits,
         # GICS-ish sector for allocation/concentration (nullable).
         "sector": info.get("sector"),
     }

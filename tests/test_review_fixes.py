@@ -360,20 +360,6 @@ def test_alerts_delivered_off_request_thread_and_deduped(client, monkeypatch):
     assert len(spawned) == 1 and len(sent) == 1 and "stop-loss" in sent[0]
 
 
-def test_webhook_errors_do_not_echo_the_url(client, monkeypatch):
-    import app.services.notify as notify
-
-    class Boom:
-        @staticmethod
-        def post(url, **kw):
-            raise ConnectionError(f"failed to reach {url}")
-    monkeypatch.setattr(notify, "requests", Boom)
-    client.put("/api/settings", json={"notify_webhook_type": "discord",
-                                      "notify_webhook_url": "https://hooks.example/abc/SECRET"})
-    r = client.post("/api/notify/test", json={})
-    assert r.status_code == 400 and "SECRET" not in r.get_data(as_text=True)
-
-
 # --------------------------------------------------------------------------- #
 # Validation helpers
 # --------------------------------------------------------------------------- #

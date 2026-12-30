@@ -34,9 +34,9 @@ def held(c, ticker="NVDA", account="GIA"):
 
 
 def touched(c, hid, days):
-    """Make the holding's last edit that many days old."""
+    """Make the target and stop-loss that many days old."""
     with c.application.app_context():
-        repo.get_db().execute("UPDATE holdings SET updated_at = ? WHERE id = ?",
+        repo.get_db().execute("UPDATE holdings SET levels_set_at = ? WHERE id = ?",
                               (D(days) + "T09:00:00Z", hid))
         repo.commit()
 
@@ -125,7 +125,8 @@ def test_an_old_or_seen_split_doesnt_silence_alerts(live, yahoo, split_day, edit
     touched(live, hid, edited)
     yahoo.splits["AAA"] = [{"date": D(split_day), "ratio": 10.0}]
     h = held(live, "AAA")
-    assert h["alert_state"] == "stop_breached" and h["split_waiting"] is None
+    assert h["alert_state"] == "stop_breached"
+    assert (h["split_waiting"] or {}).get("held_alert") is None
 
 
 # --------------------------------------------------------------------------- #
@@ -336,8 +337,7 @@ def test_a_quote_without_a_currency_isnt_dollars(monkeypatch):
     from app.services import market
     monkeypatch.setattr(market, "make_ticker", lambda s: SimpleNamespace(
         fast_info={"last_price": 512.0}, get_info=lambda: {}))
-    assert market.fetch_quote("BARC.L")["currency"] == "GBp"
-    assert market.fetch_quote("AAPL")["currency"] == "USD"
+    assert market.fetch_quote("BARC.L")["currency"] is None  # so the stored one is used
 
 
 GOOD_META = {"annual_dividend_usd": 4.0, "annual_dividend_source": "info.dividendRate",
