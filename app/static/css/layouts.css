@@ -213,6 +213,20 @@
   html[data-layout="desk"] .topbar .topbar-actions, html[data-layout="classic"] .topbar .topbar-actions { margin-left: 0; }
   :is([data-layout="studio"], [data-layout="cards"]) .status-line { flex-basis: 100%; order: 5; margin: -4px 0 0; }
 }
+@media (min-width: 1240px) {
+  [data-layout="cards"] .status-line { min-width: 13ch; }
+  [data-layout="cards"] .status-fx { display: none; }
+  [data-layout="cards"] .topbar .btn:not(.btn-primary) .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
+/* Between the tabs and the buttons where it fits, without the exchange rate. Terminal's
+   wider letters leave no room for it beside the Trading 212 button. */
+@media (min-width: 1200px) and (max-width: 1239px) {
+  :root:is([data-layout="studio"], [data-layout="cards"]):not([data-theme="terminal"]:has(#sync-t212-btn:not([hidden]))) {
+    .status-line { order: 1; flex: 0 1 auto; min-width: 13ch; margin: 0 0 0 auto; white-space: nowrap; }
+    .topbar .topbar-actions { order: 2; margin-left: 0; }
+    .status-fx { display: none; }
+  }
+}
 @media (min-width: 761px) and (max-width: 890px) {
   html .topbar { gap: 10px 8px; }
   .topbar .tab-count { display: none; }

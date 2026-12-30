@@ -212,11 +212,13 @@ async function* events(response) {
   for (;;) {
     const { value, done } = await reader.read();
     if (done) return;
-    const parts = (rest + value).split("\n\n");
+    const parts = (rest + value).split(/\r?\n\r?\n/);
     rest = parts.pop();
     for (const part of parts) if (part.startsWith("data: ")) yield JSON.parse(part.slice(6));
   }
 }
+
+const DRAW_MS = 80;  // a long answer is drawn again from the start each time
 
 async function send(question) {
   const text = question.trim();
@@ -247,7 +249,7 @@ async function send(question) {
       else if (e.type === "text") {
         status.textContent = "";
         written += e.text;
-        if (!due) { due = true; requestAnimationFrame(draw); }
+        if (!due) { due = true; setTimeout(draw, DRAW_MS); }
       } else if (e.type === "error") failure = e.error;
       else if (e.type === "done") finished = e;
     }

@@ -110,9 +110,11 @@ function signedPct(n) {
 }
 function shortDate(s) {
   if (!s) return "—";
-  const d = new Date(s + (s.length === 10 ? "T00:00:00Z" : ""));
+  const day = s.length === 10;  // a date alone is the same day everywhere; a time is local
+  const d = new Date(s + (day ? "T00:00:00Z" : ""));
   if (isNaN(d)) return esc(s);
-  return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+  return d.toLocaleDateString("en-GB",
+    { day: "2-digit", month: "short", ...(day && { timeZone: "UTC" }) });
 }
 // Keeps "ex 18 Dec 2025" on one line when the text around it has to wrap.
 const unbroken = (s) => s.replace(/ /g, "\u00a0");
@@ -171,10 +173,7 @@ const acctBadge = (type) =>
 // The ticker, with its account where the same share is held in another one too.
 const inAccount = (ticker, type) =>
   esc(ticker) + (state.twice.has(ticker) ? ` <span class="muted">${esc(type)}</span>` : "");
-function noteTwice(p) {
-  const seen = new Set();
-  for (const h of p.holdings || []) (seen.has(h.ticker) ? state.twice : seen).add(h.ticker);
-}
+function noteTwice(p) { state.twice = new Set(p.in_two_accounts || []); }
 // A cell that can name itself when the table is shown as cards.
 const cell = (label, html, cls = "num") =>
   `<td role="cell" class="${cls}" data-l="${esc(label)}">${html}</td>`;
@@ -497,7 +496,7 @@ function drawRealised(series) {
     { name: "Selling", cls: "s-sell", points: line("cumulative_stock_gain_gbp") },
     { name: "Dividends", cls: "s-div", dash: true, points: line("cumulative_dividends_gbp") },
     ...(rows.some((r) => r.cumulative_interest_gbp)
-      ? [{ name: "Interest", cls: "s-ref", points: line("cumulative_interest_gbp") }] : []),
+      ? [{ name: "Interest", cls: "s-ref", dots: true, points: line("cumulative_interest_gbp") }] : []),
   ] : [], { zero: true, format: signedGbp, axis: gbpAxis, key: el("realised-key"),
     label: "Running total of money made", empty: "No sales or dividends in this period" });
 }
@@ -788,8 +787,11 @@ function renderBeforeTax(rows) {
     </li>`).join("");
 }
 async function loadBeforeTax() {
-  try { renderBeforeTax(await getJSON("/api/dividends/before-tax")); }
-  catch { el("before-tax-panel").hidden = true; }
+  const newest = newestLoad("before-tax");
+  try {
+    const rows = await getJSON("/api/dividends/before-tax");
+    if (newest()) renderBeforeTax(rows);
+  } catch { if (newest()) el("before-tax-panel").hidden = true; }
 }
 
 // Past dividends with nothing recorded against them yet.
@@ -828,7 +830,7 @@ function renderCalendar(rows) {
     <li>
       <span class="cal-date">${shortDate(primary)}</span>
       <div class="cal-main">
-        <strong>${esc(r.ticker)}</strong>
+        <strong>${inAccount(r.ticker, r.account_type)}</strong>
         <small${r.awaiting_payment ? ' class="is-pending"' : ""}>${[r.awaiting_payment && "awaiting payment",
           r.ex_date && unbroken("ex " + shortDate(r.ex_date)),
           r.pay_date && unbroken("pays " + shortDate(r.pay_date))].filter(Boolean).join(", ")}</small>
@@ -841,11 +843,13 @@ function renderCalendar(rows) {
 
 // Pre-filled "record received" modal launched from a calendar row.
 function openReceiveDividend(d) {
+  // Vigil keeps trade prices in pounds, pence or dollars: anything else is typed in pounds.
+  const dripCur = ["USD", "GBP", "GBp", "GBX"].includes(d.cur) ? d.cur : "GBP";
   const proj = d.proj !== "" ? d.proj : "";
   openModal(`Record ${d.ticker} dividend received`, `
     <form data-form="dividend-receive" data-id="${esc(d.hid)}"
           data-ex="${esc(d.ex)}" data-pay="${esc(d.pay)}"
-          data-aps="${esc(d.aps)}" data-cur="${esc(d.cur)}">
+          data-aps="${esc(d.aps)}" data-cur="${esc(d.cur)}" data-drip-cur="${dripCur}">
       <p class="hint">Confirm what reached your account (£). Filled in with the estimate${
         d.ex ? ` for the ${esc(d.ex)} ex-date` : ""}${d.tax ? `, after ${num(d.tax, 0)}% US tax` : ""}.</p>
       <div class="row2">
@@ -864,7 +868,7 @@ function openReceiveDividend(d) {
       <div class="row2">
         <div class="field"><label>Reinvested shares</label>
           <input name="drip_shares" type="number" step="any" placeholder="0"></div>
-        <div class="field"><label>at price / share (${curUnit(d.cur)})</label>
+        <div class="field"><label>at price / share (${curUnit(dripCur)})</label>
           <input name="drip_price" type="number" step="any"></div>
       </div>
       <p class="hint">If you reinvested this dividend, enter the shares &amp; price
@@ -962,6 +966,7 @@ async function loadHeader() {
   if (el("status-line").textContent !== "Loading…" && el("tab-count-swing").textContent !== "") return;
   try {
     const p = await getJSON("/api/portfolio?book=all");
+    noteTwice(p);
     updateBookCounts(p);
     renderStatus(p);
     refreshIncomeBadge();
@@ -1128,8 +1133,10 @@ function setHistoryView(view) {
 }
 
 async function loadSparklines(book = "dividend") {
+  const newest = newestLoad("sparklines");
   try {
     const data = await getJSON(`/api/sparklines?book=${encodeURIComponent(book)}`);
+    if (!newest()) return;
     document.querySelectorAll("[data-spark]").forEach((cell) => {
       const s = data[cell.getAttribute("data-spark")];
       cell.innerHTML = s ? sparkSvg(s.points) : `<span class="muted">—</span>`;
@@ -1164,48 +1171,56 @@ function setBreakdownGranularity(gran) {
 }
 
 async function loadCalendar(book = "dividend") {
+  const newest = newestLoad("calendar");
   el("calendar-window").textContent = `next ${CALENDAR_DAYS} days`;
   try {
-    renderCalendar(await getJSON(
-      `/api/dividends/calendar?days=${CALENDAR_DAYS}&book=${encodeURIComponent(book)}`
-    ));
+    const rows = await getJSON(
+      `/api/dividends/calendar?days=${CALENDAR_DAYS}&book=${encodeURIComponent(book)}`);
+    if (newest()) renderCalendar(rows);
   } catch {
-    el("calendar-list").innerHTML = `<li class="empty">Calendar unavailable</li>`;
+    if (newest()) el("calendar-list").innerHTML = `<li class="empty">Calendar unavailable</li>`;
   }
 }
 
 async function loadUnconfirmed(book = "dividend") {
+  const newest = newestLoad("unconfirmed");
   try {
-    renderUnconfirmed(await getJSON(
-      `/api/dividends/unconfirmed?book=${encodeURIComponent(book)}`));
-  } catch { el("unconfirmed-panel").hidden = true; }
+    const rows = await getJSON(`/api/dividends/unconfirmed?book=${encodeURIComponent(book)}`);
+    if (newest()) renderUnconfirmed(rows);
+  } catch { if (newest()) el("unconfirmed-panel").hidden = true; }
 }
 
 async function loadNews(book = "dividend") {
+  const newest = newestLoad("news");
   try {
     const f = await getJSON(`/api/news?book=${encodeURIComponent(book)}`);
+    if (!newest()) return;
     state.news = f;
     renderNews(f);
   } catch {
-    el("news-list").innerHTML = `<li class="empty">News unavailable</li>`;
+    if (newest()) el("news-list").innerHTML = `<li class="empty">News unavailable</li>`;
   }
 }
 
 // --------------------------------------------------------------------------
 // Modals
 // --------------------------------------------------------------------------
+// Ties each label to its box: clicking it then works, and screen readers name the box.
+let fieldCount = 0;
+function labelFields(root) {
+  root.querySelectorAll(".field").forEach((field) => {
+    const label = $("label", field), box = $("input, select, textarea", field);
+    if (!label || !box) return;
+    box.id = box.id || `field-${fieldCount += 1}`;
+    label.htmlFor = box.id;
+  });
+}
 let modalOpener = null;  // gets the keyboard focus back when the dialog closes
 function openModal(title, bodyHTML, { sheet = false } = {}) {
   if (el("modal-overlay").hidden) modalOpener = document.activeElement;
   el("modal-title").textContent = title;
   el("modal-body").innerHTML = bodyHTML;
-  // Tie each label to its box: clicking it then works, and screen readers name the box.
-  el("modal-body").querySelectorAll(".field").forEach((field, i) => {
-    const label = $("label", field), box = $("input, select, textarea", field);
-    if (!label || !box) return;
-    box.id = box.id || `field-${i}`;
-    label.htmlFor = box.id;
-  });
+  labelFields(el("modal-body"));
   el("modal-overlay").classList.toggle("is-sheet", sheet);  // to one side, page visible
   el("modal-overlay").hidden = false;
   const first = $("input, select, textarea", el("modal-body")) || $(".modal .icon-btn");
@@ -1274,6 +1289,39 @@ function fieldsHolding(h = {}) {
       <textarea name="notes" rows="2">${esc(h.notes || "")}</textarea></div>`;
 }
 
+// The fields of one purchase or sale. `t` is the trade being edited, if any.
+function tradeFields({ sharesLabel, dateLabel, dateName, cur, t = {}, required = true, dateRequired = false }) {
+  const must = required ? " required" : "", usd = cur === "USD";
+  return `
+    <div class="row2">
+      <div class="field"><label>${sharesLabel}</label>
+        <input name="shares" type="number" step="any" min="0" value="${esc(t.shares ?? "")}"${must}></div>
+      <div class="field"><label>Price / share</label>
+        <input name="price_per_share" type="number" step="any" min="0" value="${esc(t.price_per_share ?? "")}"${must}></div>
+    </div>
+    <div class="row2">
+      <div class="field"><label>Currency</label>
+        <select name="price_currency">${priceCurrencyOptions(cur)}</select></div>
+      <div class="field"><label>${dateLabel}</label>
+        <input name="${dateName}" type="date" max="${todayISO()}" value="${esc(t.id ? t[dateName] ?? "" : todayISO())}"${dateRequired ? " required" : ""}></div>
+    </div>
+    <div class="row2">
+      <div class="field"><label>Fees (£)</label>
+        <input name="fees" type="number" step="any" min="0" value="${esc(t.fees || "")}" placeholder="0"
+          title="Commission, stamp duty and exchange fees, in pounds"></div>
+      <div class="field" data-usd${usd ? "" : " hidden"}><label>Exchange rate (£ per $)</label>
+        <input name="fx_rate" type="number" step="any" min="0" value="${t.fx_rate ? Number(t.fx_rate.toFixed(6)) : ""}" placeholder="blank = that day's"${usd ? "" : " disabled"}
+          title="What one dollar cost you in pounds, e.g. 0.79"></div>
+    </div>`;
+}
+// The exchange rate only matters for a price in dollars.
+function showRate(select) {
+  const field = select.form.querySelector("[data-usd]");
+  if (!field) return;
+  field.hidden = select.value !== "USD";
+  field.querySelector("input").disabled = field.hidden;
+}
+
 function openAddHolding() {
   openModal("Add holding", `
     <form data-form="holding-create">
@@ -1281,18 +1329,7 @@ function openAddHolding() {
         <input name="ticker" required autocomplete="off" placeholder="NVDA"></div>
       ${fieldsHolding()}
       <div class="section-title">Opening purchase (optional)</div>
-      <div class="row2">
-        <div class="field"><label>Shares</label>
-          <input name="shares" type="number" step="any"></div>
-        <div class="field"><label>Price / share</label>
-          <input name="price_per_share" type="number" step="any"></div>
-      </div>
-      <div class="row2">
-        <div class="field"><label>Price currency</label>
-          <select name="price_currency">${priceCurrencyOptions("GBP")}</select></div>
-        <div class="field"><label>Purchase date</label>
-          <input name="purchase_date" type="date" value="${todayISO()}" max="${todayISO()}"></div>
-      </div>
+      ${tradeFields({ sharesLabel: "Shares", dateLabel: "Purchase date", dateName: "purchase_date", cur: "GBP", required: false })}
       <p class="hint">Tip: enter what you actually paid per share. For UK stocks quoted in pence (e.g. BRSC.L, IMB.L) pick <strong>GBP (£ paid)</strong> if entering £, or <strong>GBp (pence paid)</strong> if entering pence. Use USD only if you know the dollar price and FX rate.</p>
       <div class="form-error" data-err></div>
       <div class="actions">
@@ -1318,6 +1355,14 @@ function fmtTradePrice(row) {
   return base;
 }
 
+// Edit and delete for one row. What came from Trading 212 stays as the broker has it.
+function rowActions(kind, name, row) {
+  const synced = !!row.external_id;
+  return `<div class="row-actions">${synced ? ""
+    : `<button type="button" class="btn btn-sm btn-ghost" data-action="edit-row" data-kind="${kind}" data-id="${row.id}" aria-expanded="false" aria-label="Edit ${name}" title="Edit">${icon("edit")}</button>`}
+    <button type="button" class="btn btn-sm btn-danger" data-action="del-${kind}" data-id="${row.id}"${synced ? " data-synced" : ""} aria-label="Delete ${name}" title="Delete">${icon("close")}</button></div>`;
+}
+
 function purchaseRows(purchases) {
   if (!purchases.length) return `<tr><td colspan="5" class="empty">No tranches</td></tr>`;
   return purchases.map((p) => `
@@ -1326,7 +1371,7 @@ function purchaseRows(purchases) {
       <td>${fmtTradePrice(p)}</td>
       <td>${esc(p.purchase_date || "—")}${t212Tag(p)}</td>
       <td>${num(p.fees)}</td>
-      <td><button class="btn btn-sm btn-danger" data-action="del-purchase" data-id="${p.id}"${p.external_id ? " data-synced" : ""} aria-label="Delete purchase">${icon("close")}</button></td>
+      <td>${rowActions("purchase", "purchase", p)}</td>
     </tr>`).join("");
 }
 function saleRows(sales) {
@@ -1337,7 +1382,7 @@ function saleRows(sales) {
       <td>${fmtTradePrice(s)}</td>
       <td>${esc(s.sale_date || "—")}${t212Tag(s)}</td>
       <td>${num(s.fees)}</td>
-      <td><button class="btn btn-sm btn-danger" data-action="del-sale" data-id="${s.id}"${s.external_id ? " data-synced" : ""} aria-label="Delete sale">${icon("close")}</button></td>
+      <td>${rowActions("sale", "sale", s)}</td>
     </tr>`).join("");
 }
 // Default purchase/sale currency select value from the user's most recent
@@ -1359,18 +1404,67 @@ function dividendRows(divs) {
       <td>${esc(d.pay_date || "—")}</td>
       <td>${d.amount_per_share != null ? nativePrice(d.amount_per_share, d.currency, 4) : "—"}</td>
       <td>${d.amount_received_gbp != null ? "£" + num(d.amount_received_gbp) : "—"}</td>
-      <td><span class="cal-tag">${d.dismissed ? "not paid" : esc(d.status)}/${esc(d.source)}</span>${t212Tag(d)}</td>
+      <td><span class="cal-tag">${d.dismissed ? "not paid" : esc(d.status)}/<wbr>${esc(d.source)}</span>${t212Tag(d)}</td>
       <td>${d.source === "manual"
-        ? `<button class="btn btn-sm btn-danger" data-action="del-dividend" data-id="${d.id}"${d.external_id ? " data-synced" : ""} aria-label="Delete dividend">${icon("close")}</button>`
+        ? rowActions("dividend", "dividend", d)
         : d.dismissed
           ? `<button class="btn btn-sm" data-action="undismiss-dividend" data-id="${d.id}" title="Ask about this dividend again">Undo</button>` : ""}</td>
     </tr>`).join("");
+}
+
+// Opens a form under the row, or closes it if it is open.
+const EDITS = { purchase: "purchases", sale: "sales", dividend: "dividends" };
+function toggleEdit(button) {
+  const { kind, id } = button.dataset, row = button.closest("tr"), open = row.nextElementSibling;
+  if (open && open.classList.contains("edit-row")) {
+    open.remove();
+    button.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const { holding, ...lists } = state.managing;
+  const t = lists[EDITS[kind]].find((x) => String(x.id) === id);
+  const fields = kind === "dividend" ? `
+      <div class="row2">
+        <div class="field"><label>Pay date</label><input name="pay_date" type="date" value="${esc(t.pay_date ?? "")}"></div>
+        <div class="field"><label>Ex-dividend date</label><input name="ex_date" type="date" value="${esc(t.ex_date ?? "")}"></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label>£ received</label><input name="amount_received_gbp" type="number" step="any" min="0" value="${esc(t.amount_received_gbp ?? "")}"></div>
+        <div class="field"><label>${curUnit(t.currency || holding.currency)} / share</label><input name="amount_per_share" type="number" step="any" min="0" value="${esc(t.amount_per_share ?? "")}"></div>
+      </div>
+      <div class="field"><label>Shares at record</label><input name="shares_at_record" type="number" step="any" min="0" value="${esc(t.shares_at_record ?? "")}"></div>`
+    : tradeFields({ sharesLabel: "Shares", dateLabel: "Date", t, cur: t.price_currency,
+      dateName: kind === "sale" ? "sale_date" : "purchase_date", dateRequired: kind === "sale" });
+  row.insertAdjacentHTML("afterend", `
+    <tr class="edit-row"><td colspan="${row.cells.length}">
+      <form data-form="row-edit" data-kind="${kind}" data-id="${id}">${fields}
+        <div class="form-error" data-err></div>
+        <div class="actions">
+          <button type="button" class="btn btn-sm" data-action="cancel-edit">Cancel</button>
+          <button type="submit" class="btn btn-sm btn-primary">Save changes</button>
+        </div>
+      </form></td></tr>`);
+  button.setAttribute("aria-expanded", "true");
+  labelFields(row.nextElementSibling);
+  row.nextElementSibling.querySelector("input").focus();
+}
+// Only what was changed: an untouched exchange rate must not pin the old day's rate.
+function changedFields(form) {
+  const out = {};
+  for (const f of form.elements) {
+    if (!f.name || f.disabled) continue;
+    const before = f.tagName === "SELECT"
+      ? ([...f.options].find((o) => o.defaultSelected) || f.options[0]).value : f.defaultValue;
+    if (f.value !== before) out[f.name] = f.value.trim();
+  }
+  return out;
 }
 
 async function openManage(holdingId) {
   let detail;
   try { detail = await getJSON(`/api/holdings/${holdingId}`); }
   catch (e) { toast("Could not load holding: " + e.message, "err"); return; }
+  state.managing = detail;
   const h = detail.holding;
   const tradeCur = defaultTradeCurrency(detail.purchases);
   const bought = (detail.purchases || []).reduce((s, p) => s + Number(p.shares || 0), 0);
@@ -1397,14 +1491,7 @@ async function openManage(holdingId) {
     <table class="subtable"><thead><tr><th>Shares</th><th>Price</th><th>Date</th><th>Fees £</th><th></th></tr></thead>
       <tbody>${purchaseRows(detail.purchases)}</tbody></table>
     <form data-form="purchase-add" data-id="${h.id}" class="subform">
-      <div class="row2">
-        <div class="field"><label>Add shares</label><input name="shares" type="number" step="any" required></div>
-        <div class="field"><label>Price / share</label><input name="price_per_share" type="number" step="any" required></div>
-      </div>
-      <div class="row2">
-        <div class="field"><label>Currency</label><select name="price_currency">${priceCurrencyOptions(tradeCur)}</select></div>
-        <div class="field"><label>Date</label><input name="purchase_date" type="date" value="${todayISO()}" max="${todayISO()}"></div>
-      </div>
+      ${tradeFields({ sharesLabel: "Add shares", dateLabel: "Date", dateName: "purchase_date", cur: tradeCur })}
       <div class="actions"><button type="submit" class="btn btn-sm">+ Add tranche</button></div>
     </form>
 
@@ -1413,19 +1500,12 @@ async function openManage(holdingId) {
     <table class="subtable"><thead><tr><th>Shares</th><th>Price</th><th>Date</th><th>Fees £</th><th></th></tr></thead>
       <tbody>${saleRows(detail.sales)}</tbody></table>
     <form data-form="sale-add" data-id="${h.id}" class="subform">
-      <div class="row2">
-        <div class="field"><label>Sell shares</label><input name="shares" type="number" step="any" required></div>
-        <div class="field"><label>Price / share</label><input name="price_per_share" type="number" step="any" required></div>
-      </div>
-      <div class="row2">
-        <div class="field"><label>Currency</label><select name="price_currency">${priceCurrencyOptions(tradeCur)}</select></div>
-        <div class="field"><label>Date</label><input name="sale_date" type="date" required value="${todayISO()}" max="${todayISO()}"></div>
-      </div>
+      ${tradeFields({ sharesLabel: "Sell shares", dateLabel: "Date", dateName: "sale_date", cur: tradeCur, dateRequired: true })}
       <div class="actions">${sellAllBtn}<button type="submit" class="btn btn-sm">+ Record sale</button></div>
     </form>
 
     <div class="section-title">Dividends received (manual entry for accuracy)</div>
-    <table class="subtable"><thead><tr><th>Ex</th><th>Pay</th><th>Per share</th><th>£ received</th><th>Type</th><th><span class="sr-only">Actions</span></th></tr></thead>
+    <table class="subtable"><thead><tr><th>Ex</th><th>Pay</th><th>Per share</th><th>Paid £</th><th>Type</th><th><span class="sr-only">Actions</span></th></tr></thead>
       <tbody>${dividendRows(detail.dividends)}</tbody></table>
     <form data-form="dividend-add" data-id="${h.id}" class="subform">
       <div class="row2">
@@ -1577,6 +1657,13 @@ async function submitForm(form) {
     } else if (kind === "dividend-add") {
       await api("POST", `/api/holdings/${id}/dividends`, d);
       toast("Dividend recorded"); await loadActiveTab(); openManage(id);
+    } else if (kind === "row-edit") {
+      const what = form.getAttribute("data-kind"), changed = changedFields(form);
+      if (Object.keys(changed).length) {
+        await api("PUT", `/api/${EDITS[what]}/${id}`, changed);
+        toast("Saved"); await loadActiveTab();
+      }
+      openManage(state.managing.holding.id);
     } else if (kind === "dividend-receive") {
       // Carry the announced row's ex/pay/amount-per-share/currency (from the
       // form's data-* attrs) into the received record so it reconciles cleanly.
@@ -1598,7 +1685,7 @@ async function submitForm(form) {
         try {
           await api("POST", `/api/holdings/${id}/purchases`, {
             shares: d.drip_shares, price_per_share: d.drip_price,
-            price_currency: form.getAttribute("data-cur") || "GBP",
+            price_currency: form.getAttribute("data-drip-cur"),
             purchase_date: d.pay_date || form.getAttribute("data-pay") || null,
             note: "DRIP reinvestment",
           });
@@ -1634,7 +1721,10 @@ async function doRestore() {
     const data = JSON.parse(await file.text());
     const r = await api("POST", "/api/restore", data);
     const total = Object.values(r.restored || {}).reduce((a, b) => a + b, 0);
-    closeModal(); toast(`Restored ${total} rows`);
+    closeModal();
+    const reset = r.settings_reset || [];
+    if (reset.length) toast(`Restored ${total} rows. Set back to the default, as the backup's value can't be used: ${reset.join(", ")}`, "err");
+    else toast(`Restored ${total} rows`);
     applyLook(await getJSON("/api/settings"));  // the backup's own layout and theme
     await loadActiveTab();
   } catch (e) {
@@ -1898,6 +1988,12 @@ document.addEventListener("click", async (e) => {
         await loadActiveTab(); openManage(hid0); }
       catch (err) { toast(err.message, "err"); }
       break;
+    case "edit-row": toggleEdit(target); break;
+    case "cancel-edit": {
+      const row = target.closest("tr"), button = $("[data-action=edit-row]", row.previousElementSibling);
+      toggleEdit(button); button.focus();
+      break;
+    }
     case "del-purchase":
       if (!confirmDelete("purchase", target)) break;
       try { await api("DELETE", `/api/purchases/${id}`); toast("Tranche removed");
@@ -1949,6 +2045,9 @@ document.addEventListener("keydown", (e) => {
   if (el("modal-overlay").hidden) return;
   if (e.key === "Escape") closeModal();
   else if (e.key === "Tab") keepFocusInModal(e);
+});
+document.addEventListener("change", (e) => {
+  if (e.target.name === "price_currency") showRate(e.target);
 });
 document.addEventListener("submit", (e) => {
   if (e.target.matches("form[data-form]")) { e.preventDefault(); handleSubmit(e.target); }

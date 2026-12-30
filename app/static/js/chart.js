@@ -70,7 +70,7 @@ function valueAt(points, t) {
  * Line chart with an axis, a legend for two or more lines, and a readout that
  * follows the pointer or the arrow keys.
  *
- * series: [{ name, cls, points: [{date, value}], area?, dash? }], the first being
+ * series: [{ name, cls, points: [{date, value}], area?, dash?, dots? }], the first being
  *         the one the crosshair snaps to and the one drawn on top.
  * opts:   { format(value) for the readout, axis(value) for the scale, zero: keep 0
  *         in view, key: <ul> for the legend, label: accessible name, empty: text }
@@ -133,7 +133,7 @@ export function lineChart(svg, series, opts = {}) {
       mk("polygon", { points: `${x(s.points[0].t).toFixed(1)},${foot} ${path} ${x(last.t).toFixed(1)},${foot}`,
         fill: `url(#${id}-fade)` }, g);
     }
-    mk("polyline", { points: path, class: s.dash ? "ch-line ch-dash" : "ch-line" }, g);
+    mk("polyline", { points: path, class: `ch-line${s.dash ? " ch-dash" : s.dots ? " ch-dots" : ""}` }, g);
     mk("circle", { cx: x(last.t).toFixed(1), cy: y(last.value).toFixed(1), r: 4, class: "ch-dot" }, g);
   }
 
@@ -239,7 +239,7 @@ function drawKey(list, lines, format = String) {
     const li = document.createElement("li");
     li.className = s.cls;
     const key = document.createElement("i"), val = document.createElement("b");
-    if (s.dash) key.className = "dash";
+    if (s.dash || s.dots) key.className = s.dash ? "dash" : "dots";
     val.textContent = format(s.points[s.points.length - 1].value);
     li.append(key, `${s.name} `, val);
     list.appendChild(li);

@@ -2,7 +2,11 @@
 // HTML: an answer can quote a web page, so its text is untrusted. Images are left out
 // (loading one would tell its server you read the answer), and links must be http(s).
 
-const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[\^\d+\]|\[[^\]]+\]\([^()\s]+\)|\*[^*\s][^*]*\*)/;
+// An address may hold brackets of its own, as Wikipedia's do: …/Bond_(finance)
+const ADDRESS = String.raw`(?:[^()\s]|\([^()\s]*\))+`;
+const INLINE = new RegExp(String.raw`(\*\*[^*]+\*\*|\`[^\`]+\`|\[\^\d+\]|\[[^\]]+\]\(${ADDRESS}\)|\*[^*\s][^*]*\*)`);
+const LINK = new RegExp(String.raw`^\[([^\]]+)\]\((${ADDRESS})\)$`);
+const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 
 function node(tag, ...children) {
   const n = document.createElement(tag);
@@ -40,7 +44,7 @@ function inline(text, sources) {
       a.setAttribute("aria-label", `Source ${ref[1]}: ${source.title}`);
       return node("sup", a);
     }
-    const link = /^\[([^\]]+)\]\(([^()\s]+)\)$/.exec(part);
+    const link = LINK.exec(part);
     if (link) {
       const url = safeUrl(link[2]);
       return url ? externalLink(url, link[1]) : link[1];
@@ -109,7 +113,7 @@ export function renderMarkdown(text, sources = []) {
     } else if (/^#{1,6}\s/.test(line)) {
       i += 1;
       out.append(node("h3", ...inline(line.replace(/^#+\s*/, ""), sources)));
-    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+    } else if (RULE.test(line)) {
       i += 1;
       out.append(node("hr"));
     } else if (line.includes("|") && lines[i + 1] && isRule(lines[i + 1])) {
@@ -120,7 +124,7 @@ export function renderMarkdown(text, sources = []) {
       const quoted = take((l) => /^\s*>/.test(l)).map((l) => l.replace(/^\s*>\s?/, "")).join("\n");
       out.append(node("blockquote", renderMarkdown(quoted, sources)));
     } else {
-      const para = take((l) => l.trim() && !/^(#{1,6}\s|\s*>|\s*```)/.test(l) && !BULLET.test(l)
+      const para = take((l) => l.trim() && !/^(#{1,6}\s|\s*>|\s*```)/.test(l) && !BULLET.test(l) && !RULE.test(l)
         && !(l.includes("|") && lines[i + 1] && isRule(lines[i + 1])));
       out.append(node("p", ...inline(para.map((l) => l.trim()).join(" "), sources)));
     }
